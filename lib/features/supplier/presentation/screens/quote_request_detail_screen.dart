@@ -153,9 +153,9 @@ class _QuoteRequestDetailScreenState
           16, 60, 16, MediaQuery.paddingOf(context).bottom + 32),
       children: [
         const PageHeading(title: 'Quote request'),
-        Wrap(children: [for (final format in ['pdf','csv']) TextButton(
-          onPressed: () => exportRecord(context, 'Quote request', format, quoteRows(request)),
-          child: Text('Export '+format.toUpperCase()))]),
+        ExportButton(
+          onPressed: () => exportOne(context, quoteSpec, request, name: 'Quote_request'),
+        ),
         const SizedBox(height: 16),
         _sectionCard(
           'Product',

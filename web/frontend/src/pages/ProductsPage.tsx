@@ -4,7 +4,9 @@ import { ApiError } from '../api/client';
 import type { AdminProductDetail, AdminProductRow } from '../api/types';
 import { DataTable, type Column, type SortState } from '../components/DataTable';
 import { Modal } from '../components/Modal';
-import { IconBox, IconRefresh, IconTrash, IconX } from '../components/icons';
+import { IconBox, IconDownload, IconRefresh, IconTrash, IconX } from '../components/icons';
+import { ExportDialog } from '../components/ExportDialog';
+import { downloadCsv, productCsv, productPdf } from '../lib/records';
 import { useToast } from '../state/ToastContext';
 
 const PAGE_SIZE = 25;
@@ -100,6 +102,33 @@ export function ProductsPage({ query }: { query: string }) {
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState<AdminProductRow | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [exportOpen, setExportOpen] = useState(false);
+
+  async function runExport(scope: 'selected' | 'all', option: string) {
+    let ids = [...checked];
+    if (scope === 'all') {
+      ids = [];
+      for (let off = 0; ; off += 200) {
+        const page = await productsApi.list({ status: 'all', limit: 200, offset: off });
+        ids.push(...page.items.map((r) => r.productId));
+        if (off + 200 >= page.total) break;
+      }
+    }
+    const details: AdminProductDetail[] = [];
+    for (let i = 0; i < ids.length; i += 6) {
+      const batch = await Promise.all(ids.slice(i, i + 6).map((id) => productsApi.get(id)));
+      details.push(...batch.map((b) => b.product));
+    }
+    if (!details.length) throw new Error('No products to export.');
+    if (option === 'csv') {
+      const { header, rows } = productCsv(details);
+      downloadCsv('product-catalogue', header, rows);
+    } else {
+      await productPdf(details);
+    }
+    push('success', `Exported ${details.length} product${details.length === 1 ? '' : 's'}.`);
+  }
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(query.trim()), 300);
@@ -194,6 +223,28 @@ export function ProductsPage({ query }: { query: string }) {
 
   const columns = useMemo<Column<AdminProductRow>[]>(
     () => [
+      {
+        key: 'pick',
+        header: '',
+        width: '36px',
+        render: (r) => (
+          <input
+            type="checkbox"
+            aria-label={`Select ${r.name}`}
+            checked={checked.has(r.productId)}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setChecked((old) => {
+                const next = new Set(old);
+                if (on) next.add(r.productId);
+                else next.delete(r.productId);
+                return next;
+              });
+            }}
+          />
+        ),
+      },
       {
         key: 'listing',
         header: 'Product',
@@ -294,7 +345,7 @@ export function ProductsPage({ query }: { query: string }) {
         ),
       },
     ],
-    []
+    [checked]
   );
 
   const sortedRows = useMemo(() => {
@@ -326,11 +377,31 @@ export function ProductsPage({ query }: { query: string }) {
           <h2>Products</h2>
           <p className="subtitle">All marketplace listings.</p>
         </div>
-        <button className="btn btn-secondary btn-sm" onClick={refresh} disabled={loading}>
-          <IconRefresh size={14} />
-          {loading ? 'Refreshing…' : 'Refresh'}
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {checked.size > 0 && <span>{checked.size} selected</span>}
+          <button className="btn btn-primary btn-sm" onClick={() => setExportOpen(true)}>
+            <IconDownload size={14} />
+            Export
+          </button>
+          <button className="btn btn-secondary btn-sm" onClick={refresh} disabled={loading}>
+            <IconRefresh size={14} />
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
       </div>
+      {exportOpen && (
+        <ExportDialog
+          what="products"
+          selectedCount={checked.size}
+          totalCount={total}
+          options={[
+            { key: 'pdf', title: 'Product catalogue (PDF)', description: 'One document with photos, prices, stock, seller and status' },
+            { key: 'csv', title: 'Spreadsheet (CSV)', description: 'Every product field in columns, including description and seller contact' },
+          ]}
+          onClose={() => setExportOpen(false)}
+          onExport={runExport}
+        />
+      )}
 
       <div className="toolbar">
         <div className="filter-group" role="group" aria-label="Filter by status">

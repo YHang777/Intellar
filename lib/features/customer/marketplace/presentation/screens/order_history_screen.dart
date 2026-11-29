@@ -344,9 +344,9 @@ class _QuoteRequestCard extends ConsumerWidget {
                         : Formatters.shortDateTime(request.contactedAt!))
                     : (contactVia.isEmpty ? null : 'They will reach you at $contactVia'),
               ),
-              Wrap(children: [for (final format in ['pdf','csv']) TextButton(
-                onPressed: () => exportRecord(context, 'Quote request', format, quoteRows(request)),
-                child: Text('Export '+format.toUpperCase()))]),
+              ExportButton(
+                onPressed: () => exportOne(context, quoteSpec, request, name: 'Quote_request'),
+              ),
               if (note.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(

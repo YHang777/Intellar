@@ -107,6 +107,7 @@ flutter:
     - assets/images/
     - assets/data/
     - assets/models/
+    - assets/fonts/
   #   - images/a_dot_burr.jpeg
   #   - images/a_dot_ham.jpeg
 

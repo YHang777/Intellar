@@ -270,9 +270,10 @@ class _OrderBody extends ConsumerWidget {
       padding: const EdgeInsets.fromLTRB(16, 60, 16, 24),
       children: [
         PageHeading(title: 'Order ${order.orderNumber}'),
-        Wrap(children: [for (final format in ['pdf','csv']) TextButton(
-          onPressed: () => exportRecord(context, 'Transaction ${order.orderNumber}', format, transactionRows(order)),
-          child: Text('Export '+format.toUpperCase()))]),
+        ExportButton(
+          onPressed: () => exportOne(context, transactionSpec(), order,
+              name: 'Transaction_${order.orderNumber}'),
+        ),
         const SizedBox(height: 16),
         _StatusCard(order: order),
         const SizedBox(height: 14),

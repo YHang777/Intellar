@@ -12,6 +12,7 @@ import '../../../../models/product.dart';
 import '../../../../services/model_generation/generation_decider.dart';
 import '../../../../services/model_generation/model_generation_trigger.dart';
 import '../../../../services/verification/verification_application_model.dart';
+import '../../../../services/invoice/record_export.dart';
 import '../../../../shared/widgets/app_feedback.dart';
 import '../../../../shared/widgets/confirm_dialog.dart';
 import '../../../../shared/widgets/empty_state.dart';
@@ -486,7 +487,9 @@ class _ProductManagementScreenState
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 8),
+        exportProducts(allMine),
+        const SizedBox(height: 8),
         Row(
           children: [
             Expanded(

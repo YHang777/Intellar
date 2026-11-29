@@ -1,10 +1,10 @@
 import 'dart:typed_data';
 
-import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import '../../core/utils/formatters.dart';
+import 'pdf_kit.dart';
 
 class SalesReportMonth {
   const SalesReportMonth({required this.month, required this.revenue});
@@ -67,32 +67,77 @@ class SalesReportPdf {
   const SalesReportPdf._();
 
   static Future<Uint8List> bytes(SalesReportData data) async {
-    final doc = pw.Document();
-    doc.addPage(
-      pw.MultiPage(
-        pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(40),
-        build: (context) => _body(data),
-        footer: (context) => pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-          children: [
-            if (context.pageNumber == context.pagesCount) ...[
-              pw.Divider(height: 1, thickness: 0.6, color: PdfColors.grey400),
-              pw.SizedBox(height: 6),
-              _footerNote(),
-              pw.SizedBox(height: 6),
-            ],
-            pw.Align(
-              alignment: pw.Alignment.centerRight,
-              child: pw.Text(
-                'Sales Report  ·  Page ${context.pageNumber} of ${context.pagesCount}',
-                style: _muted(8),
-              ),
-            ),
-          ],
+    final kit = await PdfKit.load();
+    final peak = data.monthly.fold<int>(0, (m, x) => x.revenue > m ? x.revenue : m);
+    final doc = pw.Document(title: 'Sales report', author: 'Intellar');
+    doc.addPage(pw.MultiPage(
+      pageTheme: kit.page(),
+      footer: (c) => kit.footer(c, 'Sales report  |  ${data.sellerName}'),
+      build: (_) => [
+        kit.header(
+          title: 'Sales Report',
+          subtitle: data.sellerName,
+          meta: [('Generated', Formatters.shortDate(data.generatedAt))],
         ),
-      ),
-    );
+        kit.stats([
+          ('Total sales', Formatters.myr(data.totalSales)),
+          ('Orders', '${data.totalOrders}'),
+          ('Average rating', _rating(data.averageRating)),
+          ('Conversion', _percent(data.conversionRate)),
+        ]),
+        kit.section('Monthly sales'),
+        if (data.monthly.isEmpty)
+          pw.Text('No monthly data.', style: kit.s(9, color: PdfKit.muted))
+        else
+          pw.Container(
+            padding: const pw.EdgeInsets.all(10),
+            decoration: pw.BoxDecoration(border: pw.Border.all(color: PdfKit.line), borderRadius: pw.BorderRadius.circular(8)),
+            child: pw.Column(children: [
+              for (final m in data.monthly)
+                pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 3),
+                  child: pw.Row(children: [
+                    pw.SizedBox(width: 60, child: pw.Text('${Formatters.monthShort(m.month.month)} ${m.month.year}', style: kit.s(8.5))),
+                    pw.Expanded(
+                      child: pw.Row(children: [
+                        pw.Expanded(
+                          flex: peak == 0 ? 1 : (m.revenue * 1000 ~/ peak).clamp(1, 1000),
+                          child: pw.Container(height: 10, decoration: pw.BoxDecoration(color: PdfKit.accent, borderRadius: pw.BorderRadius.circular(3))),
+                        ),
+                        pw.Expanded(flex: peak == 0 ? 1000 : ((peak - m.revenue) * 1000 ~/ peak).clamp(1, 1000), child: pw.SizedBox()),
+                      ]),
+                    ),
+                    pw.SizedBox(width: 70, child: pw.Text(Formatters.myr(m.revenue), style: kit.s(8.5, bold: true), textAlign: pw.TextAlign.right)),
+                  ]),
+                ),
+            ]),
+          ),
+        kit.section('Top products'),
+        if (data.topProducts.isEmpty)
+          pw.Text('No sales yet. Orders will appear here.', style: kit.s(9, color: PdfKit.muted))
+        else
+          kit.table(
+            headers: ['#', 'Product', 'Units', 'Revenue'],
+            flex: [1, 7, 2, 3],
+            right: {2, 3},
+            rows: [
+              for (final (i, p) in data.topProducts.indexed)
+                ['${i + 1}', pw.Text(kit.t(p.name), style: kit.s(9, bold: true)), '${p.units}', Formatters.myr(p.revenue)],
+            ],
+          ),
+        kit.section('Customers'),
+        kit.stats([
+          ('Unique customers', '${data.uniqueCustomers}'),
+          ('New (6 months)', '${data.newCustomers}'),
+          ('Avg order value', data.avgOrderValue == null ? '-' : Formatters.myr(data.avgOrderValue!)),
+          ('Repeat purchase', _percent(data.repeatPurchaseRate)),
+        ]),
+        pw.SizedBox(height: 8),
+        kit.stats([('Retention rate', _percent(data.retentionRate))]),
+        kit.note('Conversion rate = collected orders / all orders. Customer metrics come from your order history. '
+            'Cancelled orders are excluded.'),
+      ],
+    ));
     return doc.save();
   }
 
@@ -117,209 +162,6 @@ class SalesReportPdf {
   }
 }
 
-// ── Formatting helpers ───────────────────────────────────────────────────────
-
 String _percent(double? rate) => rate == null ? '-' : '${(rate * 100).round()}%';
 
 String _rating(double? rating) => rating == null ? '-' : rating.toStringAsFixed(1);
-
-const List<int> _flex2 = [3, 1];
-const List<int> _flex3 = [4, 1, 2];
-
-final pw.TextStyle _cell =
-    const pw.TextStyle(fontSize: 11, color: PdfColors.grey900);
-
-pw.TextStyle _muted(double size) =>
-    pw.TextStyle(fontSize: size, color: PdfColors.grey600);
-
-pw.Widget _label(String text, {pw.TextAlign align = pw.TextAlign.left}) {
-  return pw.Text(
-    text.toUpperCase(),
-    textAlign: align,
-    style: pw.TextStyle(
-      fontSize: 11,
-      fontWeight: pw.FontWeight.bold,
-      color: PdfColors.grey600,
-      letterSpacing: 0.8,
-    ),
-  );
-}
-
-pw.Widget _headerRow(List<String> cells, List<int> flex) {
-  return pw.Container(
-    padding: const pw.EdgeInsets.only(bottom: 6),
-    decoration: const pw.BoxDecoration(
-      border: pw.Border(
-        bottom: pw.BorderSide(color: PdfColors.grey600, width: 0.8),
-      ),
-    ),
-    child: pw.Row(
-      children: [
-        for (var i = 0; i < cells.length; i++)
-          pw.Expanded(
-            flex: flex[i],
-            child: _label(cells[i],
-                align: i == 0 ? pw.TextAlign.left : pw.TextAlign.right),
-          ),
-      ],
-    ),
-  );
-}
-
-pw.Widget _dataRow(List<String> cells, List<int> flex) {
-  return pw.Container(
-    padding: const pw.EdgeInsets.symmetric(vertical: 5),
-    decoration: const pw.BoxDecoration(
-      border: pw.Border(
-        bottom: pw.BorderSide(color: PdfColors.grey300, width: 0.5),
-      ),
-    ),
-    child: pw.Row(
-      children: [
-        for (var i = 0; i < cells.length; i++)
-          pw.Expanded(
-            flex: flex[i],
-            child: pw.Text(
-              cells[i],
-              style: _cell,
-              textAlign: i == 0 ? pw.TextAlign.left : pw.TextAlign.right,
-            ),
-          ),
-      ],
-    ),
-  );
-}
-
-pw.Widget _sectionTitle(String text) => pw.Padding(
-      padding: const pw.EdgeInsets.only(top: 2, bottom: 6),
-      child: pw.Text(
-        text,
-        style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold),
-      ),
-    );
-
-// ── Body ─────────────────────────────────────────────────────────────────────
-
-List<pw.Widget> _body(SalesReportData data) => [
-      _header(data),
-      pw.SizedBox(height: 18),
-      _kpiTable(data),
-      pw.SizedBox(height: 16),
-      _monthlyTable(data),
-      pw.SizedBox(height: 16),
-      _topProductsTable(data),
-      pw.SizedBox(height: 16),
-      _insightsTable(data),
-    ];
-
-pw.Widget _header(SalesReportData data) {
-  final seller = data.sellerName.trim();
-  return pw.Row(
-    crossAxisAlignment: pw.CrossAxisAlignment.start,
-    children: [
-      pw.Expanded(
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            pw.Text(
-              'SALES REPORT',
-              style: pw.TextStyle(
-                fontSize: 22,
-                fontWeight: pw.FontWeight.bold,
-                letterSpacing: 1.5,
-              ),
-            ),
-            if (seller.isNotEmpty) ...[
-              pw.SizedBox(height: 4),
-              pw.Text(seller, style: pw.TextStyle(fontSize: 13)),
-            ],
-          ],
-        ),
-      ),
-      pw.Text(
-        'Generated ${Formatters.shortDate(data.generatedAt)}',
-        style: _muted(10),
-      ),
-    ],
-  );
-}
-
-pw.Widget _kpiTable(SalesReportData data) {
-  return pw.Column(
-    crossAxisAlignment: pw.CrossAxisAlignment.start,
-    children: [
-      _sectionTitle('Key Performance Metrics'),
-      _headerRow(['Metric', 'Value'], _flex2),
-      _dataRow(['Total sales', Formatters.myr(data.totalSales)], _flex2),
-      _dataRow(['Total orders', '${data.totalOrders}'], _flex2),
-      _dataRow(['Average rating', _rating(data.averageRating)], _flex2),
-      _dataRow(['Conversion rate', _percent(data.conversionRate)], _flex2),
-    ],
-  );
-}
-
-pw.Widget _monthlyTable(SalesReportData data) {
-  return pw.Column(
-    crossAxisAlignment: pw.CrossAxisAlignment.start,
-    children: [
-      _sectionTitle('Monthly Sales Performance'),
-      if (data.monthly.isEmpty)
-        pw.Text('No monthly data.', style: _muted(10))
-      else ...[
-        _headerRow(['Month', 'Revenue'], _flex2),
-        for (final point in data.monthly)
-          _dataRow([
-            '${Formatters.monthShort(point.month.month)} ${point.month.year}',
-            Formatters.myr(point.revenue),
-          ], _flex2),
-      ],
-    ],
-  );
-}
-
-pw.Widget _topProductsTable(SalesReportData data) {
-  return pw.Column(
-    crossAxisAlignment: pw.CrossAxisAlignment.start,
-    children: [
-      _sectionTitle('Top-Performing Products'),
-      if (data.topProducts.isEmpty)
-        pw.Text('No sales yet - orders will appear here.', style: _muted(10))
-      else ...[
-        _headerRow(['Product', 'Units', 'Revenue'], _flex3),
-        for (final product in data.topProducts)
-          _dataRow([
-            product.name,
-            '${product.units}',
-            Formatters.myr(product.revenue),
-          ], _flex3),
-      ],
-    ],
-  );
-}
-
-pw.Widget _insightsTable(SalesReportData data) {
-  return pw.Column(
-    crossAxisAlignment: pw.CrossAxisAlignment.start,
-    children: [
-      _sectionTitle('Customer Insights'),
-      _headerRow(['Metric', 'Value'], _flex2),
-      _dataRow([
-        'Avg order value',
-        data.avgOrderValue == null ? '-' : Formatters.myr(data.avgOrderValue!),
-      ], _flex2),
-      _dataRow(['Retention rate', _percent(data.retentionRate)], _flex2),
-      _dataRow(['New customers (6 mo)', '${data.newCustomers}'], _flex2),
-      _dataRow(
-          ['Repeat purchase rate', _percent(data.repeatPurchaseRate)], _flex2),
-      _dataRow(['Unique customers', '${data.uniqueCustomers}'], _flex2),
-    ],
-  );
-}
-
-pw.Widget _footerNote() {
-  return pw.Text(
-    'Conversion rate = collected ÷ all orders. Customer metrics derived '
-    'from your order history. Cancelled orders excluded.',
-    style: _muted(9),
-  );
-}

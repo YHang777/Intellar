@@ -15,6 +15,7 @@ import '../../../../../shared/widgets/gradient_scaffold.dart';
 import '../../../../../shared/widgets/page_heading.dart';
 import '../../../../../shared/widgets/section_header.dart';
 import '../providers/design_providers.dart';
+import '../../../../../services/invoice/record_export.dart';
 import '../../../marketplace/presentation/providers/marketplace_providers.dart';
 
 class SavedDesignsScreen extends ConsumerWidget {
@@ -262,6 +263,8 @@ class SavedDesignsScreen extends ConsumerWidget {
                     );
                   } else if (value == 'share') {
                     await shareDesignLink(context, ref, design);
+                  } else if (value == 'export') {
+                    await exportPlan(context, design);
                   } else if (value == 'delete') {
                     final confirm = await showDialog<bool>(
                       context: context,
@@ -344,6 +347,16 @@ class SavedDesignsScreen extends ConsumerWidget {
                               size: 18, color: AppColors.textSecondary),
                           const SizedBox(width: 10),
                           const Text('Share link'),
+                        ],
+                      )),
+                  PopupMenuItem(
+                      value: 'export',
+                      child: Row(
+                        children: [
+                          Icon(Icons.download_outlined,
+                              size: 18, color: AppColors.textSecondary),
+                          const SizedBox(width: 10),
+                          const Text('Export floor plan'),
                         ],
                       )),
                   PopupMenuItem(

@@ -1,4 +1,5 @@
-import { downloadCsv, downloadPdfTable } from '../lib/records';
+import { downloadCsv, downloadInvoices, transactionCsv, transactionPdf } from '../lib/records';
+import { ExportDialog } from '../components/ExportDialog';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ordersApi } from '../api/api';
 import { ApiError } from '../api/client';
@@ -7,7 +8,6 @@ import { OrderStatusBadge, PaymentStatusBadge } from '../components/Badge';
 import { DataTable, type Column, type SortState } from '../components/DataTable';
 import { Modal } from '../components/Modal';
 import { IconBag, IconDownload, IconRefresh, IconX } from '../components/icons';
-import { downloadInvoice } from '../lib/invoicePdf';
 import { useToast } from '../state/ToastContext';
 
 const PAGE_SIZE = 25;
@@ -101,30 +101,19 @@ export function OrdersPage({ query }: { query: string }) {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [exporting,setExporting] = useState(false);
-  async function downloadRecords(format: 'pdf'|'csv') {
-    setExporting(true);
-    try {
-      const {orders} = await ordersApi.export(checked.size ? [...checked] : undefined);
-      if (!orders.length) { push('error','No transactions to export.'); return; }
-      const header = ['Order','Placed','Status','Payment','Paid at','Method','Customer','Email','Phone','Items','Subtotal','Discount','Tax','Total','Commission','Refund','Stripe ref'];
-      const data = orders.map(o => [
-        o.orderNumber || o.orderId, o.createdAt ? new Date(o.createdAt).toLocaleString('en-MY') : '', o.status, o.paymentStatus,
-        o.paidAt ? new Date(o.paidAt).toLocaleString('en-MY') : '', formatPaymentMethod(o.paymentMethod),
-        o.customerName, o.customerEmail, o.customerPhone,
-        o.items.map(i => `${i.quantity} x ${i.name} @ ${i.unitPrice.toFixed(2)}`).join('; '),
-        o.subtotal.toFixed(2), o.discount.toFixed(2), o.tax.toFixed(2), o.total.toFixed(2),
-        o.platformFee != null ? o.platformFee.toFixed(2) : '', o.refundAmount != null ? o.refundAmount.toFixed(2) : '', o.paymentIntentId,
-      ]);
-      const sum = (f: (o: typeof orders[number]) => number) => orders.reduce((a, o) => a + Math.round(f(o) * 100), 0) / 100;
-      const summary = [`Total RM ${sum(o => o.total).toFixed(2)}  |  Tax RM ${sum(o => o.tax).toFixed(2)}  |  Commission RM ${sum(o => o.platformFee ?? 0).toFixed(2)}`];
-      if (format === 'csv') downloadCsv('transactions', header, data);
-      else downloadPdfTable('transactions', checked.size ? 'Selected transaction records' : 'All transaction records',
-        header.filter((_, i) => i !== 16 && i !== 8), data.map(r => r.filter((_, i) => i !== 16 && i !== 8)),
-        [3, 3, 2, 1.6, 3, 1.6, 2.4, 3.8, 5.5, 1.6, 1.4, 1.2, 1.6, 1.6, 1.4], summary);
-      push('success', `Exported ${orders.length} transaction(s).`);
-    } catch (e) {push('error',describeOrdersError(e));}
-    finally {setExporting(false);}
+  const [exportOpen, setExportOpen] = useState(false);
+  async function runExport(scope: 'selected' | 'all', option: string) {
+    const { orders } = await ordersApi.export(scope === 'selected' ? [...checked] : undefined);
+    if (!orders.length) throw new Error('No transactions to export.');
+    if (option === 'csv') {
+      const { header, rows } = transactionCsv(orders);
+      downloadCsv('transactions', header, rows);
+    } else if (option === 'invoices') {
+      await downloadInvoices(orders);
+    } else {
+      await transactionPdf(orders, scope === 'selected' ? 'Selected Transactions' : 'All Transactions');
+    }
+    push('success', `Exported ${orders.length} order${orders.length === 1 ? '' : 's'}.`);
   }
   const [selected, setSelected] = useState<AdminOrderDetail | null>(null);
   const [busy, setBusy] = useState<AdminOrderStatus | null>(null);
@@ -298,7 +287,7 @@ export function OrdersPage({ query }: { query: string }) {
   const isTerminal = selected ? selected.status === 'collected' || selected.status === 'cancelled' : true;
 
   const invoiceBtn = selected ? (
-    <button className="btn btn-secondary btn-sm" onClick={() => downloadInvoice(selected)} disabled={busy !== null}>
+    <button className="btn btn-secondary btn-sm" onClick={() => void downloadInvoices([selected])} disabled={busy !== null}>
       <IconDownload size={14} />
       Invoice PDF
     </button>
@@ -347,9 +336,9 @@ export function OrdersPage({ query }: { query: string }) {
       </div>
 
       <div className="toolbar">
-        <span>{checked.size ? `${checked.size} selected` : 'Nothing selected: export includes all orders'}</span>
+        <span>{checked.size ? `${checked.size} selected` : 'Tick orders to export only those'}</span>
         {checked.size > 0 && <button className="btn btn-ghost btn-sm" onClick={()=>setChecked(new Set())}>Clear selection</button>}
-        {(['csv','pdf'] as const).map(f=><button key={f} className="btn btn-secondary" disabled={exporting} onClick={()=>downloadRecords(f)}>{exporting ? 'Exporting...' : `Export ${checked.size ? 'selected' : 'all'} (${f.toUpperCase()})`}</button>)}
+        <button className="btn btn-primary" onClick={()=>setExportOpen(true)}><IconDownload size={14} /> Export</button>
       </div>
       <section className="panel">
         <DataTable
@@ -386,6 +375,20 @@ export function OrdersPage({ query }: { query: string }) {
         </div>
       </section>
 
+      {exportOpen && (
+        <ExportDialog
+          what="orders"
+          selectedCount={checked.size}
+          totalCount={total}
+          options={[
+            { key: 'pdf', title: 'Transaction report (PDF)', description: 'One document: every order with product photos, totals, tax and commission' },
+            { key: 'csv', title: 'Spreadsheet (CSV)', description: 'One row per item with all payment details, for Excel or Google Sheets' },
+            { key: 'invoices', title: 'Invoices (ZIP)', description: 'A separate invoice PDF for each order, plus a summary CSV' },
+          ]}
+          onClose={() => setExportOpen(false)}
+          onExport={runExport}
+        />
+      )}
       {selected && (
         <Modal
           title={selected.orderNumber || selected.orderId}

@@ -32,10 +32,10 @@ import '../../data/furniture_catalog.dart';
 import '../../data/plan_scene_math.dart';
 import '../../data/planner_scene_bridge.dart';
 import '../../data/room_fit.dart';
-import '../../../../../services/invoice/record_export.dart';
 import '../../data/room_shell.dart'
     show ShellGeometry, cutawaySignature, shellRing;
 import '../scene3d_view.dart';
+import '../widgets/room_size_bar.dart';
 import '../share_design_link.dart';
 import '../../../homeowner/presentation/screens/homeowner_shell.dart' show homeownerNavHidden;
 
@@ -160,6 +160,7 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
   final ValueNotifier<int> _wallsRev = ValueNotifier(0);
   bool _wallMode = false;
   bool _sceneExpanded = false;
+  bool _sizeBarOpen = false;
 
   // Timestamp + counter: two adds in the same microsecond used to share an
   // id, and the overlap check skips a piece's own id.
@@ -1272,22 +1273,45 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
           isError: true);
       return false;
     }
-    final w = double.parse(_widthCtrl.text.trim());
-    final h = double.parse(_heightCtrl.text.trim());
-    if (!validRoomWalls(_walls, _interior, w, h, _furniture)) {
-      showAppSnackbar(context, 'Move walls or furniture inside the new room dimensions first.', isError: true);
+    final error = _applyRoomSize(double.parse(_widthCtrl.text.trim()),
+        double.parse(_heightCtrl.text.trim()));
+    if (error != null) {
+      showAppSnackbar(context, error, isError: true);
       return false;
+    }
+    return true;
+  }
+
+  String? _applyRoomSize(double w, double h) {
+    if (roomSideError('${w.round()}') != null || roomSideError('${h.round()}') != null) {
+      return 'Room sides must be $kMinRoomSideCm–$kMaxRoomSideCm cm.';
+    }
+    if (w == _roomW && h == _roomH) return null;
+    final sx = w / _roomW, sy = h / _roomH;
+    Offset scale(Offset p) => Offset(p.dx * sx, p.dy * sy);
+    final walls = [for (final p in _walls) scale(p)];
+    final interior = [
+      for (final chain in _interior) [for (final p in chain) scale(p)],
+    ];
+    if (!validRoomWalls(walls, interior, w, h, _furniture)) {
+      return 'Furniture would be outside ${w.round()} × ${h.round()} cm. Move it first.';
     }
     setState(() {
       _roomW = w;
       _roomH = h;
+      _walls
+        ..clear()
+        ..addAll(walls);
+      _interior
+        ..clear()
+        ..addAll(interior);
     });
     _warnUnfit();
     _touchWalls();
     _syncFurnitureNow();
     _reframeRig();
     _pushCamera();
-    return true;
+    return null;
   }
 
   // ─── Room size presets ────────────────────────────────────────────────
@@ -1568,11 +1592,6 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
         if (!mounted) return;
         if (saved != null) _adoptDesign(saved);
         _rebuildSceneWhenSettled();
-      case 'pdf':
-      case 'csv':
-        final plan = _snapshotDesign();
-        await exportRecord(context, 'Floor plan', action, planRows(plan), design: plan);
-        break;
       case 'share':
         await _shareLink();
     }
@@ -1684,8 +1703,6 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
                         icon: Icon(Icons.more_vert, color: fgColor),
                         onSelected: _onPlannerMenu,
                         itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'pdf', child: Text('Export floor plan PDF')),
-                          PopupMenuItem(value: 'csv', child: Text('Export floor plan CSV')),
                           PopupMenuItem(
                             value: 'scan',
                             child: ListTile(
@@ -2229,6 +2246,19 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
                       bottom: 8,
                       child: _zoomControls(),
                     ),
+                    if (_sizeBarOpen)
+                      Positioned(
+                        left: 8,
+                        right: 60,
+                        bottom: 8,
+                        child: RoomSizeBar(
+                          key: const ValueKey('planner-size-bar'),
+                          widthCm: _roomW,
+                          depthCm: _roomH,
+                          onApply: (w, h, _) => _applyRoomSize(w, h),
+                          onClose: () => setState(() => _sizeBarOpen = false),
+                        ),
+                      ),
                   ],
                 );
               },
@@ -2570,6 +2600,13 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
           icon: preset.icon,
           tooltip: 'Lighting: ${preset.label}',
           onTap: () => showLightingSheet(context, ref),
+        ),
+        const SizedBox(height: 10),
+        _roundSceneButton(
+          key: const ValueKey('planner-room-size'),
+          icon: Icons.straighten,
+          tooltip: 'Room size',
+          onTap: () => setState(() => _sizeBarOpen = !_sizeBarOpen),
         ),
         const SizedBox(height: 10),
         _roundSceneButton(

@@ -137,7 +137,10 @@ class _OrderReceiptScreenState extends ConsumerState<OrderReceiptScreen> {
           title: 'Payment receipt',
           subtitle: Formatters.formatOrderNumber(order.orderNumber),
         ),
-        TextButton(onPressed: () => exportRecord(context, 'Transaction', 'csv', transactionRows(order)), child: const Text('Export transaction CSV')),
+        ExportButton(
+          onPressed: () => exportOne(context, transactionSpec(), order,
+              name: 'Transaction_${order.orderNumber}'),
+        ),
         const SizedBox(height: 16),
         _sectionCard(
           child: Column(

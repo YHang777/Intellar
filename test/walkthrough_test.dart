@@ -286,18 +286,23 @@ void main() {
       expect(d.wallFinishColor, 0xFFA8442F);
     });
 
-    testWidgets('edits the size and outline from a live walkthrough', (tester) async {
+    testWidgets('edits the size and outline live from the walkthrough', (tester) async {
       await pumpWalk(tester, overrides: standardOverrides());
       await tester.tap(find.byKey(const Key('walk-more')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Room size and shape'));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextFormField).first, '600');
-      await tester.tap(find.text('Keep outline'));
+      final before = (walkState(tester).debugDesign as RoomDesign).widthCm;
+      await tester.tap(find.byKey(const Key('room-size-w-plus')));
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('L-shaped').last);
+      expect((walkState(tester).debugDesign as RoomDesign).widthCm, before + 10);
+      await tester.tap(find.byKey(const Key('room-size-w-value')));
       await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, '600');
       await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('room-shape-L-shaped')));
       await tester.pumpAndSettle();
       final design = walkState(tester).debugDesign as RoomDesign;
       expect(design.widthCm, 600);

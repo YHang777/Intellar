@@ -3910,28 +3910,10 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   }
 
   Future<String?> _askSessionName() async {
-    final ctrl = TextEditingController(
-        text: 'AR session ${DateTime.now().toLocal().toString().substring(0, 16)}');
     final name = await showDialog<String>(
       context: context,
-      builder: (dialog) => AlertDialog(
-        title: const Text('Save AR session'),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          maxLength: 60,
-          decoration: const InputDecoration(labelText: 'Name'),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialog, ctrl.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
+      builder: (_) => const _SessionNameDialog(),
     );
-    ctrl.dispose();
     if (name == null) return null;
     return name.isEmpty ? 'AR session' : name;
   }
@@ -4743,4 +4725,37 @@ class _MoreButton extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SessionNameDialog extends StatefulWidget {
+  const _SessionNameDialog();
+
+  @override
+  State<_SessionNameDialog> createState() => _SessionNameDialogState();
+}
+
+class _SessionNameDialogState extends State<_SessionNameDialog> {
+  final _ctrl = TextEditingController(
+      text: 'AR session ${DateTime.now().toLocal().toString().substring(0, 16)}');
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Save AR session'),
+        content: TextField(
+          controller: _ctrl,
+          autofocus: true,
+          maxLength: 60,
+          decoration: const InputDecoration(labelText: 'Name'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, _ctrl.text.trim()), child: const Text('Save')),
+        ],
+      );
 }

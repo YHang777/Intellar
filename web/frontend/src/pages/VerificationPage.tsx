@@ -13,11 +13,14 @@ import { Modal } from '../components/Modal';
 import {
   IconAlertTriangle,
   IconBox,
+  IconDownload,
   IconRefresh,
   IconShield,
   IconX,
 } from '../components/icons';
 import { useToast } from '../state/ToastContext';
+import { ExportDialog } from '../components/ExportDialog';
+import { downloadCsv, downloadVerificationBundle, verificationCsv } from '../lib/records';
 
 /**
  * Verification review console — suppliers upload IC (identity card) images
@@ -164,6 +167,24 @@ export function VerificationPage({ query = '' }: Props) {
   const [viewerDoc, setViewerDoc] = useState<VerificationDocument | null>(null);
 
   const refresh = () => setReloadKey((k) => k + 1);
+
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [exportOpen, setExportOpen] = useState(false);
+  async function runExport(scope: 'selected' | 'all', option: string) {
+    const uids = scope === 'selected' ? [...checked] : rows.map((r) => r.uid);
+    const apps: VerificationApplication[] = [];
+    for (const uid of uids) apps.push((await verificationApi.get(uid)).application);
+    if (!apps.length) throw new Error('No applications to export.');
+    if (option === 'csv') {
+      const { header, rows: data } = verificationCsv(apps);
+      downloadCsv('verification-applications', header, data);
+    } else {
+      await downloadVerificationBundle(apps, (uid, docId) => verificationApi.documentBlob(uid, docId), {
+        includeFiles: option === 'bundle',
+      });
+    }
+    push('success', `Exported ${apps.length} application${apps.length === 1 ? '' : 's'}.`);
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -340,6 +361,28 @@ export function VerificationPage({ query = '' }: Props) {
   const columns = useMemo<Column<VerificationApplicationSummary>[]>(
     () => [
       {
+        key: 'pick',
+        header: '',
+        width: '36px',
+        render: (r) => (
+          <input
+            type="checkbox"
+            aria-label={`Select ${r.businessName || r.email}`}
+            checked={checked.has(r.uid)}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setChecked((old) => {
+                const next = new Set(old);
+                if (on) next.add(r.uid);
+                else next.delete(r.uid);
+                return next;
+              });
+            }}
+          />
+        ),
+      },
+      {
         key: 'applicant',
         header: 'Applicant',
         sortValue: (r) => (r.businessName || r.email).toLowerCase(),
@@ -388,7 +431,7 @@ export function VerificationPage({ query = '' }: Props) {
         ),
       },
     ],
-    []
+    [checked]
   );
 
   const sortedRows = useMemo(() => {
@@ -429,11 +472,32 @@ export function VerificationPage({ query = '' }: Props) {
           <h2>Supplier verification</h2>
           <p className="subtitle">Inspect identity documents, then approve or reject.</p>
         </div>
-        <button className="btn btn-secondary btn-sm" onClick={refresh} disabled={loading}>
-          <IconRefresh size={14} />
-          {loading ? 'Refreshing…' : 'Refresh'}
-        </button>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          {checked.size > 0 && <span>{checked.size} selected</span>}
+          <button className="btn btn-primary btn-sm" onClick={() => setExportOpen(true)} disabled={!rows.length}>
+            <IconDownload size={14} />
+            Export
+          </button>
+          <button className="btn btn-secondary btn-sm" onClick={refresh} disabled={loading}>
+            <IconRefresh size={14} />
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
       </div>
+      {exportOpen && (
+        <ExportDialog
+          what="verification applications"
+          selectedCount={checked.size}
+          totalCount={rows.length}
+          options={[
+            { key: 'bundle', title: 'Seller files + documents (ZIP)', description: 'For each seller: a PDF with their details and IC images, plus the original uploaded files' },
+            { key: 'pdf', title: 'Seller files only (ZIP of PDFs)', description: 'One PDF per seller with details and IC images, plus a summary CSV' },
+            { key: 'csv', title: 'Summary spreadsheet (CSV)', description: 'One row per seller: status, dates, review note and document list' },
+          ]}
+          onClose={() => setExportOpen(false)}
+          onExport={runExport}
+        />
+      )}
 
       <div className="toolbar">
         <div className="filter-group" role="group" aria-label="Filter applications by status">
