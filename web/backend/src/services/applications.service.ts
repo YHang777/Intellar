@@ -1,4 +1,4 @@
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 import { ApiError } from '../lib/errors';
 import { fbDb, fbStorage } from '../config/firebase';
 import { setSupplierVerification } from './verification.service';
@@ -172,6 +172,24 @@ export async function openApplicationDocument(
     );
   }
 
+  if (document.id.startsWith('private_')) {
+    const size = document.sizeBytes;
+    if (!/^private_\d+_[0-9a-f]{6}$/.test(document.id) || !Number.isInteger(size) || size < 1 || size > 10 * 1024 * 1024) {
+      throw new ApiError(400, 'INVALID_DOCUMENT', 'The identity document is incomplete.');
+    }
+    const chunkSize = 480 * 1024;
+    const chunks = fbDb().collection('verification_files').doc(uid).collection('chunks');
+    const refs = Array.from({ length: Math.ceil(size / chunkSize) }, (_, i) => chunks.doc(document.id + '_' + i));
+    const parts = (await fbDb().getAll(...refs)).map((snap, i) => {
+      const bytes = snap.get('bytes');
+      if (!Buffer.isBuffer(bytes) || bytes.length !== Math.min(chunkSize, size - i * chunkSize)) {
+        throw new ApiError(404, 'INCOMPLETE_DOCUMENT', 'The uploaded document is incomplete.');
+      }
+      return bytes;
+    });
+    return { document, stream: Readable.from(parts), sizeBytes: size };
+  }
+
   const file = fbStorage().file(document.storagePath);
   const [exists] = await file.exists();
   if (!exists) {
@@ -246,6 +264,15 @@ export async function decideApplication(
   const note = reviewNote?.trim() ? reviewNote.trim() : null;
   const verificationStatus = status === 'approved' ? 'verified' : 'rejected';
 
+  if (status === 'approved') {
+    const application = normalizeApplication(uid, snap.data() as Record<string, unknown>);
+    for (const kind of ['ic_front', 'ic_back']) {
+      const doc = application.documents.find((item) => item.kind === kind);
+      if (!doc) throw new ApiError(400, 'IC_REQUIRED', 'Both sides of the IC are required.');
+      const { stream } = await openApplicationDocument(uid, doc.id);
+      stream.destroy();
+    }
+  }
   const sync = await setSupplierVerification(uid, verificationStatus);
   await db
     .collection('users')

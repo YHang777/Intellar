@@ -164,6 +164,13 @@ export function toOrderDetail(orderId: string, raw: Record<string, unknown>): Ad
     refundAmount:
       data.refundAmount == null ? null : Math.round(asNumber(data.refundAmount)),
     items,
+    commissionPayoutId: asString(data.commissionPayoutId) || undefined,
+    commissionPayoutStatus: asString(data.commissionPayoutStatus) || undefined,
+    commissionTransferId: asString(data.commissionTransferId) || undefined,
+    commissionReversalId: asString(data.commissionReversalId) || undefined,
+    developerCredit: typeof data.developerCredit === 'number' ? data.developerCredit : undefined,
+    platformFee: typeof data.platformFee === 'number' ? data.platformFee : undefined,
+    commissionRate: typeof data.commissionRate === 'number' ? data.commissionRate : undefined,
     subtotal: Math.round(asNumber(data.subtotal)),
     discount: Math.round(asNumber(data.discount)),
     tax: Math.round(asNumber(data.tax)),

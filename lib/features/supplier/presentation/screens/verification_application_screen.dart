@@ -228,7 +228,7 @@ class _VerificationApplicationScreenState
     }
 
     final status =
-        resolveVerificationStatus(user.verificationStatus, application);
+        resolveVerificationStatus('none', application);
 
     return ListView(
       padding: EdgeInsets.fromLTRB(
@@ -236,8 +236,7 @@ class _VerificationApplicationScreenState
       children: [
         const PageHeading(
           title: 'Supplier Verification',
-          subtitle: 'Confirm your identity to earn the Verified badge that '
-              'buyers see on your listings.',
+          subtitle: 'Upload both sides of your IC. An admin must approve your identity before you can list products.',
         ),
         const SizedBox(height: 16),
         if (status == 'pending')

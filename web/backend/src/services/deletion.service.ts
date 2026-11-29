@@ -276,6 +276,7 @@ function defaultPurgeDeps(): PurgeDeps {
  * is logged with a count of 0.
  */
 async function deleteVerificationStorageFiles(uid: string): Promise<number> {
+  await fbDb().recursiveDelete(fbDb().collection('verification_files').doc(uid));
   try {
     const [files] = await fbStorage().getFiles({ prefix: `verification/${uid}/` });
     let count = 0;

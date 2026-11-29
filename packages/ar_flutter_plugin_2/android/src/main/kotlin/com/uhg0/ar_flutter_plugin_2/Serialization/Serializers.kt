@@ -47,6 +47,7 @@ fun serializeHitResult(hit: Map<String, Any>): HashMap<String, Any> {
 
     serializedHit["worldTransform"] = serializePose(pose)
 
+    (hit["planeId"] as? Int)?.let { serializedHit["planeId"] = it }
     (hit["planeType"] as? Int)?.let { serializedHit["planeType"] = it }
     (hit["planeExtent"] as? Map<*, *>)
         ?.let { serializedHit["planeExtent"] = HashMap(it) }

@@ -50,10 +50,19 @@ service cloud.firestore {
     // to the rejected → pending edge — the new status must be 'pending', so a
     // client can never write 'approved' and self-approve. Approval remains
     // admin-only.
+    match /verification_files/{uid}/chunks/{chunk} {
+      allow create: if isOwner(uid) &&
+          get(/databases/$(database)/documents/users/$(uid)).data.role == 'supplier' &&
+          chunk.matches('private_[0-9]+_[0-9a-f]{6}_([0-9]|1[0-9]|2[01])') &&
+          request.resource.data.keys().hasOnly(['bytes']) &&
+          request.resource.data.bytes is bytes &&
+          request.resource.data.bytes.size() > 0 &&
+          request.resource.data.bytes.size() <= 491520;
+    }
     match /verification_applications/{uid} {
       allow read: if isOwner(uid);
       allow create: if isOwner(uid) &&
-          request.resource.data.uid == uid;
+          request.resource.data.uid == uid && request.resource.data.status == 'pending';
       allow update: if isOwner(uid) &&
           request.resource.data.uid == uid &&
           resource.data.status == 'rejected' &&
@@ -81,9 +90,11 @@ service cloud.firestore {
       function listingOwner(data) {
         return data.get('supplierId', data.get('supplier', {}).get('id', ''));
       }
-      function isSupplier() {
+      function approvedSupplier() {
         return get(/databases/$(database)/documents/users/$(request.auth.uid))
-            .data.get('role', '') == 'supplier';
+            .data.get('role', '') == 'supplier' &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'verified' &&
+            get(/databases/$(database)/documents/verification_applications/$(request.auth.uid)).data.status == 'approved';
       }
       // vision and soldCount are server-owned: photo analysis and the
       // payment path (popularity counter) write them, never a client.
@@ -103,7 +114,7 @@ service cloud.firestore {
       }
 
       // Only a supplier can list, and only under their own id.
-      allow create: if signedIn() && isSupplier() &&
+      allow create: if signedIn() && approvedSupplier() &&
           listingOwner(request.resource.data) == request.auth.uid &&
           !('vision' in request.resource.data) &&
           !('soldCount' in request.resource.data) &&
@@ -111,7 +122,7 @@ service cloud.firestore {
       // The owner edits their listing (never re-assigning it); anyone
       // signed in may only add a review's rating.
       allow update: if signedIn() && !touchesServerFields() && (
-          (listingOwner(resource.data) == request.auth.uid &&
+          (approvedSupplier() && listingOwner(resource.data) == request.auth.uid &&
               listingOwner(request.resource.data) == request.auth.uid) ||
           isRatingBump());
       allow delete: if signedIn() && listingOwner(resource.data) == request.auth.uid;

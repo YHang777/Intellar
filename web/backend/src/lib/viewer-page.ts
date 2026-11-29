@@ -77,6 +77,8 @@ export function renderViewerPage(token: string): string {
   <a class="open-app" id="openApp" href="#">Open in app</a>
 </header>
 <div class="tools">
+  <select id="photo-angle" aria-label="Photo angle"><option value="current">Current angle</option><option value="front">Front</option><option value="side">Side</option><option value="above">Overhead</option></select>
+  <button id="photo" style="width:auto;padding:0 10px" type="button" disabled>Save photo</button>
   <button id="reset" type="button" aria-label="Reset view" title="Reset view">⟲</button>
 </div>
 <div class="hint" id="hint">Drag to look around · pinch or scroll to zoom</div>
@@ -283,10 +285,11 @@ function place(item, model) {
   invalidate(true);
 }
 
+const loadingModels = [];
 for (const item of scene3.items || []) {
   if (!(item.widthCm > 0 && item.depthCm > 0)) continue;
   if (!(item.heightCm > 0)) item.heightCm = 60;
-  if (item.model) loadModel(item.model).then((m) => place(item, m), () => place(item, null));
+  if (item.model) loadingModels.push(loadModel(item.model).then((m) => place(item, m), () => place(item, null)));
   else place(item, null);
 }
 
@@ -350,6 +353,37 @@ function updateCutaway() {
     dirty = true;
   }
 }
+
+const photo = document.getElementById('photo');
+Promise.all(loadingModels).then(() => { photo.disabled = false; });
+photo.addEventListener('click', () => {
+  const angle = document.getElementById('photo-angle').value;
+  const oldPosition = camera.position.clone();
+  const oldRotation = camera.quaternion.clone();
+  const oldTarget = controls.target.clone();
+  const wallStyles = walls.map(w => [w.mesh.material.opacity, w.mesh.material.depthWrite]);
+  try {
+    if (angle !== 'current') {
+      const directions = {front:[0,0.8,1],side:[1,0.8,0],above:[0,1,0.001]};
+      controls.target.set(centre.x,0.6,centre.z);
+      camera.position.fromArray(directions[angle]).normalize().multiplyScalar(homeDistance()).add(controls.target);
+      camera.lookAt(controls.target);
+      for (let i=0;i<25;i++) updateCutaway();
+    }
+    renderer.render(scene,camera);
+    renderer.domElement.toBlob(blob => {
+      if (!blob) return;
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(blob);
+      link.href = url; link.download = 'floor-plan-' + angle + '.jpg'; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    },'image/jpeg',0.93);
+  } finally {
+    camera.position.copy(oldPosition); camera.quaternion.copy(oldRotation); controls.target.copy(oldTarget);
+    walls.forEach((w,i)=>{w.mesh.material.opacity=wallStyles[i][0];w.mesh.material.depthWrite=wallStyles[i][1];});
+    invalidate();
+  }
+});
 
 const clock = new THREE.Clock();
 function tick() {

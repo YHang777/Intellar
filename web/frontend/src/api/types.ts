@@ -301,6 +301,13 @@ export interface AdminOrderDetail extends AdminOrderRow {
   refundStatus: string | null;
   refundAmount: number | null;
   items: AdminOrderItem[];
+  commissionPayoutId?: string;
+  commissionPayoutStatus?: string;
+  commissionTransferId?: string;
+  commissionReversalId?: string;
+  developerCredit?: number;
+  commissionRate?: number;
+  platformFee?: number;
   subtotal: number;
   discount: number;
   tax: number;

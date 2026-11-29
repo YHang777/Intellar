@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -34,6 +35,71 @@ class ArPreviewsScreen extends ConsumerStatefulWidget {
 class _ArPreviewsScreenState extends ConsumerState<ArPreviewsScreen> {
   bool _comparing = false;
   final Set<String> _selected = {};
+
+  Future<void> _reviewLayouts() async {
+    try {
+      final root = await arLayoutDirectory(_store.ownerId);
+      final layouts =
+          await root
+              .list()
+              .where((e) => e is Directory && !e.path.endsWith('.tmp'))
+              .cast<Directory>()
+              .toList();
+      layouts.sort((a, b) => b.path.compareTo(a.path));
+      if (!mounted) return;
+      final selected = await showDialog<Directory>(
+        context: context,
+        builder:
+            (dialog) => SimpleDialog(
+              title: const Text('Saved AR layouts'),
+              children: [
+                if (layouts.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(20),
+                    child: Text('Save a layout from the AR camera to see it here.'),
+                  ),
+                for (final dir in layouts)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(dialog, dir),
+                    child: Text(
+                      DateTime.fromMillisecondsSinceEpoch(
+                        int.parse(dir.uri.pathSegments.where((s) => s.isNotEmpty).last),
+                      ).toLocal().toString().split('.').first,
+                    ),
+                  ),
+              ],
+            ),
+      );
+      if (selected == null || !mounted) return;
+      final rows =
+          jsonDecode(await File('${selected.path}/layout.json').readAsString()) as List;
+      final preview = File('${selected.path}/preview.png');
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder:
+            (dialog) => SimpleDialog(
+              title: const Text('Layout details'),
+              children: [
+                if (preview.existsSync()) Image.file(preview, height: 220, fit: BoxFit.contain),
+                for (final row in rows)
+                  ListTile(
+                    title: Text(row['label'].toString()),
+                    subtitle: Text(
+                      'Plane: ${row['planeId'] ?? 'unrecorded'}' +
+                          (row['finish'] is List
+                              ? '  |  ${(row['finish'][1] as num).toStringAsFixed(2)} x ${(row['finish'][2] as num).toStringAsFixed(2)} m'
+                              : ''),
+                    ),
+                  ),
+                TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Close')),
+              ],
+            ),
+      );
+    } catch (_) {
+      if (mounted) showAppSnackbar(context, 'Could not read the saved layout.', isError: true);
+    }
+  }
 
   ArPreviewStore get _store => ref.read(arPreviewStoreProvider);
 
@@ -86,6 +152,7 @@ class _ArPreviewsScreenState extends ConsumerState<ArPreviewsScreen> {
                 children: [
                   const FloatingBackButton(),
                   const Spacer(),
+                  TextButton(onPressed: _reviewLayouts, child: const Text('Layouts')),
                   if (previews.length >= 2)
                     TextButton(
                       key: const Key('ar-preview-compare'),

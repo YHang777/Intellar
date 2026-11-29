@@ -1,3 +1,4 @@
+import '../../../../../services/invoice/record_export.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -181,10 +182,11 @@ class _OrdersTab extends ConsumerWidget {
           ref.invalidate(customerOrdersProvider),
       child: ListView.separated(
         padding: const EdgeInsets.all(16),
-        itemCount: orders.length,
+        itemCount: orders.length + 1,
         separatorBuilder: (_, __) => const SizedBox(height: 12),
         itemBuilder: (context, index) {
-          return _OrderCard(order: orders[index]);
+          if (index == 0) return exportTransactions(orders);
+          return _OrderCard(order: orders[index - 1]);
         },
       ),
     );
@@ -224,10 +226,10 @@ class _QuotesTab extends ConsumerWidget {
           color: AppColors.accent,
           child: ListView.separated(
             padding: const EdgeInsets.all(16),
-            itemCount: quotes.length,
+            itemCount: quotes.length + 1,
             separatorBuilder: (_, __) => const SizedBox(height: 12),
             itemBuilder: (context, index) =>
-                _QuoteRequestCard(request: quotes[index]),
+                index == 0 ? exportQuotes(quotes) : _QuoteRequestCard(request: quotes[index - 1]),
           ),
         );
       },
@@ -342,6 +344,9 @@ class _QuoteRequestCard extends ConsumerWidget {
                         : Formatters.shortDateTime(request.contactedAt!))
                     : (contactVia.isEmpty ? null : 'They will reach you at $contactVia'),
               ),
+              Wrap(children: [for (final format in ['pdf','csv']) TextButton(
+                onPressed: () => exportRecord(context, 'Quote request', format, quoteRows(request)),
+                child: Text('Export '+format.toUpperCase()))]),
               if (note.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(

@@ -7,6 +7,7 @@ import '../../core/utils/pricing.dart';
 import '../../core/utils/user_errors.dart';
 import '../../features/customer/marketplace/presentation/providers/marketplace_providers.dart';
 import '../../models/order.dart';
+import '../../services/invoice/record_export.dart';
 import '../../services/invoice/receipt_pdf.dart';
 import '../widgets/app_feedback.dart';
 import '../widgets/empty_state.dart';
@@ -136,6 +137,7 @@ class _OrderReceiptScreenState extends ConsumerState<OrderReceiptScreen> {
           title: 'Payment receipt',
           subtitle: Formatters.formatOrderNumber(order.orderNumber),
         ),
+        TextButton(onPressed: () => exportRecord(context, 'Transaction', 'csv', transactionRows(order)), child: const Text('Export transaction CSV')),
         const SizedBox(height: 16),
         _sectionCard(
           child: Column(

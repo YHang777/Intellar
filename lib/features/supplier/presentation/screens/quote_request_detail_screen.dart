@@ -8,6 +8,7 @@ import '../../../../core/constants/app_colors.dart';
 import '../../../../core/utils/formatters.dart';
 import '../../../../core/utils/user_errors.dart';
 import '../../../../models/quote_request.dart';
+import '../../../../services/invoice/record_export.dart';
 import '../../../../shared/widgets/app_feedback.dart';
 import '../../../../shared/widgets/empty_state.dart';
 import '../../../../shared/widgets/float_button.dart';
@@ -152,6 +153,9 @@ class _QuoteRequestDetailScreenState
           16, 60, 16, MediaQuery.paddingOf(context).bottom + 32),
       children: [
         const PageHeading(title: 'Quote request'),
+        Wrap(children: [for (final format in ['pdf','csv']) TextButton(
+          onPressed: () => exportRecord(context, 'Quote request', format, quoteRows(request)),
+          child: Text('Export '+format.toUpperCase()))]),
         const SizedBox(height: 16),
         _sectionCard(
           'Product',

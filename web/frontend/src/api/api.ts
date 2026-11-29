@@ -148,6 +148,10 @@ export interface OrdersQuery {
 }
 
 export const ordersApi = {
+  previewPayout: (ids:string[]) => apiPost<{amount:number;publishableKey:string}>('/orders/commission-payout/preview',{ids}),
+  receivePayout: (ids:string[],cardToken:string) => apiPost<{id:string;status:string}>('/orders/commission-payout/receive',{ids,cardToken}),
+  claim: (id:string) => apiPost<{order:AdminOrderDetail}>('/orders/'+encodeURIComponent(id)+'/commission',{}),
+  export: (ids?: string[]) => apiPost<{orders:AdminOrderDetail[]}>('/orders/export',ids ? {scope:'selected',ids} : {scope:'all'}),
   list: (query: OrdersQuery) => {
     const params = new URLSearchParams();
     if (query.status) params.set('status', query.status);

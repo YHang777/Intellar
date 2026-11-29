@@ -109,7 +109,7 @@ function RevenuePanel({ revenue }: { revenue: PlatformRevenue }) {
     <section className="panel revenue-panel">
       <div className="panel-header">
         <h2>Platform revenue</h2>
-        <span className="panel-note">{pct}% commission on each paid order</span>
+        <span className="panel-note">Current rate {pct}%</span>
       </div>
       <div className="revenue-body">
         <div className="revenue-figures">
@@ -121,7 +121,7 @@ function RevenuePanel({ revenue }: { revenue: PlatformRevenue }) {
           <div>
             <span className="kpi-label">Sales through Intellar</span>
             <span className="kpi-value">{rm(revenue.grossSales)}</span>
-            <span className="kpi-hint">Goods value, before SST. Sellers keep {Math.round((100 - pct) * 100) / 100}%.</span>
+            <span className="kpi-hint">Goods value after discounts and before SST.</span>
           </div>
         </div>
         <div className="revenue-chart" role="img" aria-label="Platform revenue over the last six months">
@@ -137,7 +137,7 @@ function RevenuePanel({ revenue }: { revenue: PlatformRevenue }) {
         </div>
       </div>
       <p className="revenue-note">
-        SST collected at checkout is passed on to the government and is not counted as income.
+        Commission accrues on discounted goods at the rate saved at checkout, rounded to the nearest sen. Open a paid order to receive its commission in the software house Stripe test account.
       </p>
     </section>
   );

@@ -32,14 +32,14 @@ import '../../data/furniture_catalog.dart';
 import '../../data/plan_scene_math.dart';
 import '../../data/planner_scene_bridge.dart';
 import '../../data/room_fit.dart';
+import '../../../../../services/invoice/record_export.dart';
 import '../../data/room_shell.dart'
     show ShellGeometry, cutawaySignature, shellRing;
 import '../scene3d_view.dart';
 import '../share_design_link.dart';
 import '../../../homeowner/presentation/screens/homeowner_shell.dart' show homeownerNavHidden;
 
-const int kMinRoomSideCm = 100;
-const int kMaxRoomSideCm = 3000;
+export '../../data/room_fit.dart' show kMinRoomSideCm, kMaxRoomSideCm;
 
 String? roomSideError(String text) {
   final v = double.tryParse(text.trim());
@@ -94,7 +94,6 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
   double _roomW = 400;
   double _roomH = 500;
   int _selectedIdx = -1;
-  bool _isEditingDimensions = false;
   final _widthCtrl = TextEditingController();
   final _heightCtrl = TextEditingController();
 
@@ -903,12 +902,11 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
                   final p = floorPointAt(
                       _rig.pose, _viewport, _sceneLocal(d.globalPosition));
                   if (p == null) return;
-                  setState(() {
-                    _interior[c][i] = Offset(
-                      p.dx.clamp(0.0, _roomW).toDouble(),
-                      p.dy.clamp(0.0, _roomH).toDouble(),
-                    );
-                  });
+                  final point = Offset(p.dx.clamp(0.0, _roomW).toDouble(), p.dy.clamp(0.0, _roomH).toDouble());
+                  final next = [for (final chain in _interior) List.of(chain)];
+                  next[c][i] = point;
+                  if (!validRoomWalls(_walls, next, _roomW, _roomH, _furniture)) return;
+                  setState(() => _interior[c][i] = point);
                   _touchWalls();
                 },
                 onPanEnd: (_) => _syncFurnitureNow(),
@@ -945,12 +943,10 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
                   final p = floorPointAt(
                       _rig.pose, _viewport, _sceneLocal(d.globalPosition));
                   if (p == null) return;
-                  setState(() {
-                    _walls[i] = Offset(
-                      p.dx.clamp(0.0, _roomW).toDouble(),
-                      p.dy.clamp(0.0, _roomH).toDouble(),
-                    );
-                  });
+                  final point = Offset(p.dx.clamp(0.0, _roomW).toDouble(), p.dy.clamp(0.0, _roomH).toDouble());
+                  final next = List.of(_walls)..[i] = point;
+                  if (!validRoomWalls(next, _interior, _roomW, _roomH, _furniture)) return;
+                  setState(() => _walls[i] = point);
                   _touchWalls();
                 },
                 child: Container(
@@ -1014,6 +1010,16 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
   // chain is a post); "Finish wall" closes it so the next tap starts a new,
   // separate wall. Pieces the new wall cuts through settle beside it.
   void _addInteriorCorner(Offset p) {
+    final next = [for (final chain in _interior) List.of(chain)];
+    if (_chainOpen && next.isNotEmpty) {
+      next.last.add(p);
+    } else {
+      next.add([p]);
+    }
+    if (!validRoomWalls(_walls, next, _roomW, _roomH, _furniture)) {
+      showAppSnackbar(context, 'That wall would cross another wall or a placed item.');
+      return;
+    }
     if (_chainOpen && _interior.isNotEmpty) {
       final chain = _interior.last;
       if ((chain.last - p).distance < 12) return;
@@ -1156,7 +1162,7 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
     // refuse the turn when the turned piece fits nowhere.
     final turned =
         _resolveDrop(f.copyWith(rotation: (f.rotation + 90) % 360));
-    if (!placementFits(turned,
+    if (!placementFits(turned, others: _furniture,
         roomW: _roomW, roomH: _roomH, walls: _walls, interiorWalls: _interior)) {
       showAppSnackbar(context, 'No room to turn ${f.name} here.',
           isError: true);
@@ -1171,7 +1177,9 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
     setState(() {
       final idx = _furniture.indexWhere((e) => e.id == moved.id);
       if (idx < 0) return;
-      _furniture[idx] = _resolveDrop(moved);
+      final resolved = _resolveDrop(moved);
+      if (placementFits(resolved, roomW: _roomW, roomH: _roomH, walls: _walls,
+          interiorWalls: _interior, others: _furniture)) _furniture[idx] = resolved;
     });
     _bridge.syncFurniture(_furniture);
   }
@@ -1207,32 +1215,79 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
     _bridge.syncFurniture(_furniture);
   }
 
-  void _openDimensionEdit() {
+  Future<void> _openDimensionEdit() async {
     _widthCtrl.text = _roomW.toInt().toString();
     _heightCtrl.text = _roomH.toInt().toString();
-    setState(() => _isEditingDimensions = true);
+    await showDialog<void>(
+      context: context,
+      builder:
+          (dialog) => StatefulBuilder(
+            builder:
+                (_, refresh) => AlertDialog(
+                  title: const Text('Room dimensions'),
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (final (label, ctrl, key) in [
+                          ('Width', _widthCtrl, 'room-width'),
+                          ('Length', _heightCtrl, 'room-length'),
+                        ])
+                          TextField(
+                            key: Key(key),
+                            controller: ctrl,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: AppFormatters.wholeNumber(4),
+                            decoration: InputDecoration(
+                              labelText: '$label (cm)',
+                              errorText: roomSideError(ctrl.text),
+                            ),
+                            onChanged: (_) => refresh(() {}),
+                          ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () {
+                        if (_finishDimensionEdit()) Navigator.pop(dialog);
+                      },
+                      child: const Text('Apply'),
+                    ),
+                  ],
+                ),
+          ),
+    );
   }
 
-  void _finishDimensionEdit() {
+  bool _finishDimensionEdit() {
     if (roomSideError(_widthCtrl.text) != null ||
         roomSideError(_heightCtrl.text) != null) {
       showAppSnackbar(context,
           'Room sides must be $kMinRoomSideCm–$kMaxRoomSideCm cm.',
           isError: true);
-      return;
+      return false;
     }
     final w = double.parse(_widthCtrl.text.trim());
     final h = double.parse(_heightCtrl.text.trim());
+    if (!validRoomWalls(_walls, _interior, w, h, _furniture)) {
+      showAppSnackbar(context, 'Move walls or furniture inside the new room dimensions first.', isError: true);
+      return false;
+    }
     setState(() {
       _roomW = w;
       _roomH = h;
-      _isEditingDimensions = false;
     });
     _warnUnfit();
     _touchWalls();
     _syncFurnitureNow();
     _reframeRig();
     _pushCamera();
+    return true;
   }
 
   // ─── Room size presets ────────────────────────────────────────────────
@@ -1513,6 +1568,11 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
         if (!mounted) return;
         if (saved != null) _adoptDesign(saved);
         _rebuildSceneWhenSettled();
+      case 'pdf':
+      case 'csv':
+        final plan = _snapshotDesign();
+        await exportRecord(context, 'Floor plan', action, planRows(plan), design: plan);
+        break;
       case 'share':
         await _shareLink();
     }
@@ -1624,6 +1684,8 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
                         icon: Icon(Icons.more_vert, color: fgColor),
                         onSelected: _onPlannerMenu,
                         itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'pdf', child: Text('Export floor plan PDF')),
+                          PopupMenuItem(value: 'csv', child: Text('Export floor plan CSV')),
                           PopupMenuItem(
                             value: 'scan',
                             child: ListTile(
@@ -2015,6 +2077,10 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
                       final isSelected = _roomW == p.$2.toDouble() && _roomH == p.$3.toDouble();
                       return GestureDetector(
                         onTap: () {
+                          if (!validRoomWalls(_walls, _interior, p.$2.toDouble(), p.$3.toDouble(), _furniture)) {
+                            showAppSnackbar(context, 'The existing walls do not fit this room size.');
+                            return;
+                          }
                           setState(() {
                             _roomW = p.$2.toDouble();
                             _roomH = p.$3.toDouble();
@@ -2270,67 +2336,6 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (_isEditingDimensions) ...[
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        key: const Key('room-width'),
-                        controller: _widthCtrl,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: AppFormatters.wholeNumber(4),
-                        decoration: InputDecoration(
-                          labelText: 'Width (cm)',
-                          errorText: roomSideError(_widthCtrl.text),
-                          border: OutlineInputBorder(
-                              borderRadius:
-                                  BorderRadius.circular(8)),
-                          isDense: true,
-                        ),
-                        onChanged: (v) {
-                          final parsed = double.tryParse(v);
-                          setState(() {
-                            if (parsed != null && roomSideError(v) == null) {
-                              _roomW = parsed;
-                            }
-                          });
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        key: const Key('room-length'),
-                        controller: _heightCtrl,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: AppFormatters.wholeNumber(4),
-                        decoration: InputDecoration(
-                          labelText: 'Length (cm)',
-                          errorText: roomSideError(_heightCtrl.text),
-                          border: OutlineInputBorder(
-                              borderRadius:
-                                  BorderRadius.circular(8)),
-                          isDense: true,
-                        ),
-                        onChanged: (v) {
-                          final parsed = double.tryParse(v);
-                          setState(() {
-                            if (parsed != null && roomSideError(v) == null) {
-                              _roomH = parsed;
-                            }
-                          });
-                        },
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.check, size: 20),
-                      onPressed: _finishDimensionEdit,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                    ),
-                  ],
-                ),
-              ] else ...[
                 GestureDetector(
                   onTap: _openDimensionEdit,
                   child: Row(
@@ -2357,7 +2362,6 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
                     ],
                   ),
                 ),
-              ],
               const SizedBox(height: 8),
               // One row on every phone: a wrapping layout pushed Clear onto a
               // second line on narrow screens and squeezed the catalogue.

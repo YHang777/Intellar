@@ -9,6 +9,9 @@ import 'furniture_catalog.dart' show heightCmForFurniture;
 // Shared room geometry: the planner and the walkthrough must agree on what
 // "fits" means, so one implementation backs both.
 
+const int kMinRoomSideCm = 100;
+const int kMaxRoomSideCm = 3000;
+
 double footprintW(FurniturePlacement f) =>
     f.rotation % 180 == 90 ? f.height : f.width;
 
@@ -152,7 +155,7 @@ bool isFloorCovering(FurniturePlacement f) =>
 
 // Two footprints share real floor (touching edges is fine).
 bool footprintsOverlap(FurniturePlacement a, FurniturePlacement b) {
-  if (isFloorCovering(a) || isFloorCovering(b)) return false;
+  if (isFloorCovering(a) != isFloorCovering(b)) return false;
   if (a.isRaised || b.isRaised) return false;
   final ra = furnitureRect(a).deflate(0.5);
   final rb = furnitureRect(b).deflate(0.5);
@@ -236,7 +239,7 @@ FurniturePlacement? fitInRoom(
         walls: walls,
         others: others,
         interiorWalls: interiorWalls);
-    if (placementFits(r,
+    if (_clearOf(r, Offset(r.x, r.y), others) && placementFits(r,
         roomW: roomW,
         roomH: roomH,
         walls: walls,
@@ -283,8 +286,9 @@ bool placementFits(
   required double roomH,
   required List<Offset> walls,
   List<List<Offset>> interiorWalls = const [],
+  List<FurniturePlacement> others = const [],
 }) =>
-    fitsAt(
+    _clearOf(f, Offset(f.x, f.y), others) && fitsAt(
         f: f,
         tl: Offset(f.x, f.y),
         roomW: roomW,
@@ -315,3 +319,79 @@ List<FurniturePlacement> clampAllPlacements(
                 walls: walls,
                 interiorWalls: interiorWalls),
     ];
+
+bool validRoomWalls(
+  List<Offset> outline,
+  List<List<Offset>> partitions,
+  double width,
+  double height,
+  List<FurniturePlacement> furniture,
+) {
+  final boundary =
+      outline.isEmpty
+          ? [Offset.zero, Offset(width, 0), Offset(width, height), Offset(0, height)]
+          : outline;
+  if (boundary.length < 3) return false;
+  final edges = <(Offset, Offset, bool)>[];
+  bool addEdge(Offset a, Offset b, {required bool perimeter}) {
+    final length = (a - b).distance;
+    if (length < 1) return false;
+    final direction = (b - a) / length;
+    double along(Offset p) => (p.dx - a.dx) * direction.dx + (p.dy - a.dy) * direction.dy;
+    double lateral(Offset p) =>
+        ((p.dy - a.dy) * direction.dx - (p.dx - a.dx) * direction.dy).abs();
+
+    for (final (c, d, otherPerimeter) in edges) {
+      if (segmentsCross(a, b, c, d)) return false;
+      final clearance =
+          perimeter
+              ? 0.5
+              : otherPerimeter
+              ? kInteriorWallHalfCm
+              : 2 * kInteriorWallHalfCm;
+      final sharedLength =
+          min(length, max(along(c), along(d))) - max(0.0, min(along(c), along(d)));
+      if (sharedLength > 0.5 && lateral(c) < clearance && lateral(d) < clearance) return false;
+
+      final gap = [
+        distToSegment(a, c, d),
+        distToSegment(b, c, d),
+        distToSegment(c, a, b),
+        distToSegment(d, a, b),
+      ].reduce(min);
+      final sharedEnd = a == c || a == d || b == c || b == d;
+      if (perimeter && !sharedEnd && gap < 0.5) return false;
+      if (!sharedEnd && gap >= 0.5 && gap < clearance) return false;
+    }
+    edges.add((a, b, perimeter));
+    return true;
+  }
+
+  if (boundary.toSet().length != boundary.length) return false;
+  for (var i = 0; i < boundary.length; i++) {
+    final a = boundary[i];
+    if (a.dx < 0 ||
+        a.dx > width ||
+        a.dy < 0 ||
+        a.dy > height ||
+        !addEdge(a, boundary[(i + 1) % boundary.length], perimeter: true))
+      return false;
+  }
+  for (final chain in partitions) {
+    if (chain.any((p) => !pointInPolygon(p, boundary))) return false;
+    for (var i = 1; i < chain.length; i++) {
+      if (!pointInPolygon((chain[i - 1] + chain[i]) / 2, boundary) ||
+          !addEdge(chain[i - 1], chain[i], perimeter: false))
+        return false;
+    }
+  }
+  return furniture.every(
+    (f) => placementFits(
+      f,
+      roomW: width,
+      roomH: height,
+      walls: boundary,
+      interiorWalls: partitions,
+    ),
+  );
+}

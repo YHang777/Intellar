@@ -17,6 +17,7 @@ import '../../../auth/presentation/providers/auth_providers.dart';
 import '../../ar/data/room_finishes.dart';
 import '../../homeowner/presentation/providers/design_providers.dart';
 import '../../scanner/data/camera_rig.dart';
+import '../../scanner/data/room_fit.dart';
 import '../../scanner/data/furniture_catalog.dart';
 import '../data/showroom_designs.dart';
 import '../data/showroom_furnishing.dart';
@@ -194,6 +195,8 @@ class _WalkthroughScreenState extends ConsumerState<WalkthroughScreen> {
               icon: const Icon(Icons.more_vert),
               onSelected: (v) {
                 switch (v) {
+                  case 'geometry':
+                    _editGeometry();
                   case 'light':
                     showLightingSheet(context, ref);
                   case 'rooms':
@@ -203,6 +206,7 @@ class _WalkthroughScreenState extends ConsumerState<WalkthroughScreen> {
                 }
               },
               itemBuilder: (_) => const [
+                PopupMenuItem(value: 'geometry', child: Text('Room size and shape')),
                 PopupMenuItem(
                   value: 'light',
                   child: ListTile(
@@ -841,6 +845,7 @@ class _WalkthroughScreenState extends ConsumerState<WalkthroughScreen> {
       furniture: List.of(_ctl.furniture),
       walls: List.of(_ctl.walls),
       interiorWalls: [for (final c in _ctl.interiorWalls) List.of(c)],
+      imagePath: existing?.imagePath,
       detectedItems: existing?.detectedItems ?? const [],
       floorFinishType: existing?.floorFinishType,
       floorFinishColor: existing?.floorFinishColor,
@@ -850,6 +855,139 @@ class _WalkthroughScreenState extends ConsumerState<WalkthroughScreen> {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     );
+  }
+
+
+
+  Future<void> _editGeometry() async {
+    final design = _currentDesign();
+    var width = design.widthCm.toString();
+    var depth = design.heightCm.toString();
+    var shape = 'Keep outline';
+    String? error;
+    final result = await showDialog<RoomDesign>(
+      context: context,
+      builder:
+          (dialog) => StatefulBuilder(
+            builder:
+                (_, update) => AlertDialog(
+                  title: const Text('Room size and shape'),
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextFormField(
+                          initialValue: width,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'Width (cm)'),
+                          onChanged: (v) => width = v,
+                        ),
+                        TextFormField(
+                          initialValue: depth,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'Depth (cm)'),
+                          onChanged: (v) => depth = v,
+                        ),
+                        DropdownButton<String>(
+                          value: shape,
+                          isExpanded: true,
+                          items: [
+                            for (final s in ['Keep outline', 'Rectangle', 'L-shaped'])
+                              DropdownMenuItem(value: s, child: Text(s)),
+                          ],
+                          onChanged: (v) => update(() => shape = v ?? shape),
+                        ),
+                        if (error != null) Text(error!),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: const Text("Cancel"),
+                    ),
+                    FilledButton(
+                      child: const Text("Apply"),
+                      onPressed: () {
+                        final w = double.tryParse(width), h = double.tryParse(depth);
+                        if (w == null ||
+                            h == null ||
+                            !w.isFinite ||
+                            !h.isFinite ||
+                            w < kMinRoomSideCm ||
+                            h < kMinRoomSideCm ||
+                            w > kMaxRoomSideCm ||
+                            h > kMaxRoomSideCm) {
+                          update(
+                            () =>
+                                error =
+                                    'Enter dimensions between $kMinRoomSideCm and $kMaxRoomSideCm cm.',
+                          );
+                          return;
+                        }
+                        Offset scale(Offset p) =>
+                            Offset(p.dx * w / design.widthCm, p.dy * h / design.heightCm);
+                        final walls =
+                            shape == 'Keep outline'
+                                ? design.walls.map(scale).toList()
+                                : <Offset>[
+                                  Offset.zero,
+                                  Offset(w, 0),
+                                  if (shape == 'L-shaped') ...[
+                                    Offset(w, h * .6),
+                                    Offset(w * .6, h * .6),
+                                    Offset(w * .6, h),
+                                  ] else
+                                    Offset(w, h),
+                                  Offset(0, h),
+                                ];
+                        final partitions = [
+                          for (final chain in design.interiorWalls) chain.map(scale).toList(),
+                        ];
+                        final pieces = [
+                          for (final f in design.furniture)
+                            f.copyWith(
+                              x: f.x * w / design.widthCm,
+                              y: f.y * h / design.heightCm,
+                            ),
+                        ];
+                        if (!validRoomWalls(walls, partitions, w, h, pieces) ||
+                            pieces.any(
+                              (f) =>
+                                  !placementFits(
+                                    f,
+                                    roomW: w,
+                                    roomH: h,
+                                    walls: walls,
+                                    interiorWalls: partitions,
+                                    others: pieces,
+                                  ),
+                            )) {
+                          update(
+                            () =>
+                                error =
+                                    'The walls or furniture would overlap. Move the affected items or choose a larger room.',
+                          );
+                          return;
+                        }
+                        Navigator.pop(
+                          dialog,
+                          design.copyWith(
+                            widthCm: w,
+                            heightCm: h,
+                            walls: walls,
+                            interiorWalls: partitions,
+                            furniture: pieces,
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+          ),
+    );
+    if (result == null || !mounted) return;
+    _rebuildController(result);
   }
 
   Future<void> _saveDesign() async {

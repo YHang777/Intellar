@@ -15,6 +15,7 @@ enum PlaneQuadKind { floor, wall }
 // carries ARCore's true outline it wins over the rectangle.
 class PlaneQuad {
   const PlaneQuad({
+    this.planeId,
     required this.center,
     required this.yaw,
     required this.extentX,
@@ -24,6 +25,7 @@ class PlaneQuad {
     this.polygon = const [],
   });
 
+  final int? planeId;
   final Vector3 center;
 
   final double yaw;
@@ -977,6 +979,7 @@ PlaneQuad withWallBaseAt(PlaneQuad wall,
     if (top <= refY) {
       // Wholly below (extent-swap garbage): lift rigidly, keep height.
       return PlaneQuad(
+        planeId: wall.planeId,
         center: Vector3(wall.center.x, refY + wall.extentZ / 2, wall.center.z),
         yaw: wall.yaw,
         extentX: wall.extentX,
@@ -989,6 +992,7 @@ PlaneQuad withWallBaseAt(PlaneQuad wall,
       // Dip: raise the bottom onto refY, keep the top.
       final newExtentZ = top - refY;
       return PlaneQuad(
+        planeId: wall.planeId,
         center: Vector3(wall.center.x, refY + newExtentZ / 2, wall.center.z),
         yaw: wall.yaw,
         extentX: wall.extentX,
@@ -1004,6 +1008,7 @@ PlaneQuad withWallBaseAt(PlaneQuad wall,
     if (!furnitureScale && drop > maxDropM) return wall;
     final newExtentZ = wall.extentZ + (bottom - refY);
     return PlaneQuad(
+      planeId: wall.planeId,
       center: Vector3(wall.center.x, refY + newExtentZ / 2, wall.center.z),
       yaw: wall.yaw,
       extentX: wall.extentX,
@@ -1024,6 +1029,7 @@ PlaneQuad withWallBaseAt(PlaneQuad wall,
     // ring at refY would collapse it to a line.
     final delta = refY - minY;
     return PlaneQuad(
+      planeId: wall.planeId,
       center: Vector3(wall.center.x, wall.center.y + delta, wall.center.z),
       yaw: wall.yaw,
       extentX: wall.extentX,
@@ -1046,6 +1052,7 @@ PlaneQuad withWallBaseAt(PlaneQuad wall,
   final newBottomY = refY;
   final delta = newBottomY - minY;
   return PlaneQuad(
+    planeId: wall.planeId,
     center: Vector3(wall.center.x, wall.center.y + delta, wall.center.z),
     yaw: wall.yaw,
     extentX: wall.extentX,

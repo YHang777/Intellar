@@ -3,10 +3,9 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
 
 import '../../core/utils/user_errors.dart';
-import '../media/media_store.dart';
+import 'dart:typed_data';
 import 'verification_application_model.dart';
 
 class VerificationException implements Exception, UserFacingException {
@@ -27,12 +26,9 @@ class VerificationException implements Exception, UserFacingException {
 class VerificationApplicationService {
   VerificationApplicationService({
     FirebaseFirestore? firestore,
-    MediaStore? media,
-  })  : _db = firestore ?? FirebaseFirestore.instance,
-        _media = media ?? MediaStore.instance;
+  })  : _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseFirestore _db;
-  final MediaStore _media;
 
   static const String _applicationsCol = 'verification_applications';
   static const String _usersCol = 'users';
@@ -51,21 +47,14 @@ class VerificationApplicationService {
           'At most $kMaxVerificationSupportingDocs supporting documents '
           'are allowed.');
     }
-    if (!_media.isConfigured) {
-      throw const VerificationException(
-          'Document upload is not configured on this build — set '
-          'CLOUDINARY_CLOUD_NAME and CLOUDINARY_UPLOAD_PRESET (see '
-          'LocalConfig).');
-    }
-
     final userDoc = await _db.collection(_usersCol).doc(uid).get();
     if (!userDoc.exists) {
       throw const VerificationException(
           'Your profile could not be found — sign out and in again, then '
           'retry.');
     }
-    final currentStatus =
-        userDoc.data()?['verificationStatus']?.toString() ?? 'none';
+    final previous = await _db.collection(_applicationsCol).doc(uid).get();
+    final currentStatus = previous.data()?['status']?.toString() ?? 'none';
     if (!maySubmitVerificationApplication(currentStatus)) {
       throw VerificationException(currentStatus == 'pending'
           ? 'Your application is already under review — an admin must '
@@ -93,27 +82,14 @@ class VerificationApplicationService {
       documents: documents,
     );
 
-    try {
-      await _db.collection(_applicationsCol).doc(uid).set(application.toJson());
-    } on FirebaseException catch (e) {
-      if (e.code == 'permission-denied') {
-        throw const VerificationException(
-            'Firestore refused to store your application. If you are '
-            're-applying after a rejection, your previous application may '
-            'need to be cleared first — contact support.');
-      }
-      rethrow;
-    }
-
-    try {
-      await _db.collection(_usersCol).doc(uid).update({
-        'verificationStatus': 'pending',
-        'verificationSubmittedAt': now.toIso8601String(),
-        'verificationReviewNote': null,
-      });
-    } on FirebaseException catch (e) {
-      debugPrint('[verify] users/$uid status update failed: ${e.code}');
-    }
+    final batch = _db.batch();
+    batch.set(_db.collection(_applicationsCol).doc(uid), application.toJson());
+    batch.update(_db.collection(_usersCol).doc(uid), {
+      'verificationStatus': 'pending',
+      'verificationSubmittedAt': now.toIso8601String(),
+      'verificationReviewNote': null,
+    });
+    await batch.commit();
   }
 
   Stream<VerificationApplication?> watchMyApplication(String uid) {
@@ -158,11 +134,17 @@ class VerificationApplicationService {
           'smaller image.');
     }
 
-    final id = _newDocumentId();
+    final id = 'private_${_newDocumentId()}';
     final ext = _extensionFor(file.path);
     final storagePath = 'verification/$uid/$id.$ext';
     try {
-      await _media.uploadImageFile(file, storagePath);
+      final bytes = await file.readAsBytes();
+      const chunkSize = 480 * 1024;
+      final chunks = _db.collection('verification_files').doc(uid).collection('chunks');
+      for (int start = 0, index = 0; start < bytes.length; start += chunkSize, index++) {
+        final data = Uint8List.sublistView(bytes, start, min(start + chunkSize, bytes.length));
+        await chunks.doc('${id}_$index').set({'bytes': Blob(data)});
+      }
     } catch (e) {
       throw VerificationException(
         'Could not upload the $label: $e',

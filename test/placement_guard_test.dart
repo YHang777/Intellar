@@ -46,6 +46,22 @@ void main() {
     });
   });
 
+  test('a full room rejects additional pieces even when wall clearance alone succeeds', () {
+    final full = piece(w: 200, h: 200);
+    final second = piece(w: 50, h: 50).copyWith(id: 'second');
+    expect(fitInRoom(second, roomW: 200, roomH: 200, walls: [], others: [full]), isNull);
+  });
+
+  test('wall edits reject crossed outlines, duplicate partitions and furniture intersections', () {
+    bool valid(List<Offset> outline, List<List<Offset>> partitions, [List<FurniturePlacement> items = const []]) =>
+        validRoomWalls(outline, partitions, 400, 400, items);
+    const wall = [Offset(20, 20), Offset(180, 100)];
+    expect(valid([], [wall]), isTrue);
+    expect(valid([], [wall, wall.reversed.toList()]), isFalse);
+    expect(valid([], [wall], [piece()]), isFalse);
+    expect(valid([Offset.zero, const Offset(400, 400), const Offset(400, 0), const Offset(0, 400)], []), isFalse);
+  });
+
   group('placementFits', () {
     test('a piece fully inside the wall ring fits', () {
       expect(

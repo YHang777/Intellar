@@ -286,6 +286,24 @@ void main() {
       expect(d.wallFinishColor, 0xFFA8442F);
     });
 
+    testWidgets('edits the size and outline from a live walkthrough', (tester) async {
+      await pumpWalk(tester, overrides: standardOverrides());
+      await tester.tap(find.byKey(const Key('walk-more')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Room size and shape'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField).first, '600');
+      await tester.tap(find.text('Keep outline'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('L-shaped').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Apply'));
+      await tester.pumpAndSettle();
+      final design = walkState(tester).debugDesign as RoomDesign;
+      expect(design.widthCm, 600);
+      expect(design.walls.length, 6);
+    });
+
     testWidgets('arrow right turns in place', (tester) async {
       await pumpWalk(tester, overrides: standardOverrides());
 

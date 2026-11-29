@@ -95,7 +95,7 @@ export function fbDb(): Firestore {
  * `verification/**`: these bytes are PII and must never be public.
  */
 export function fbStorage(): Bucket {
-  return getStorage(ensureApp()).bucket();
+  return getStorage(ensureApp()).bucket(process.env.FIREBASE_STORAGE_BUCKET || env.projectId + '.firebasestorage.app');
 }
 
 /** Whether credentials are configured — surfaced by /api/health. */

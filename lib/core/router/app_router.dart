@@ -1,3 +1,4 @@
+import '../../features/supplier/presentation/providers/supplier_providers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -97,7 +98,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   return GuardedGoRouter(
     initialLocation: _sandbox ? _sandboxRoute : '/login',
     refreshListenable: authRefresh,
-    redirect: (context, state) {
+    redirect: (context, state) async {
       if (_sandbox && _sandboxRoutes.contains(state.matchedLocation)) {
         return null;
       }
@@ -148,6 +149,17 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       // and come straight back with Back if they change their mind.
       if (isLoggedIn && isOnAuthRoute && !user.isGuest) {
         return takePendingLink() ?? home;
+      }
+      if (user != null && user.isSupplier && (loc == '/supplier/products/new' ||
+          loc == '/supplier/products/bulk-upload' ||
+          (loc.startsWith('/supplier/products/') && loc.endsWith('/edit')))) {
+        if (!user.isVerified) return '/supplier/verification';
+        try {
+          final application = await ref.read(myVerificationApplicationProvider.future);
+          if (application?.status != 'approved') return '/supplier/verification';
+        } catch (_) {
+          return '/supplier/verification';
+        }
       }
       // Supplier-only, but outside /supplier/ (so the supplier rule below
       // would otherwise bounce it to the dashboard).

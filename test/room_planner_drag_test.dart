@@ -165,6 +165,24 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('dimension input survives keyboard resizing the scene', (tester) async {
+    await pumpPlanner(tester);
+    final label = find.textContaining('Room: 400');
+    await tester.ensureVisible(label);
+    await tester.tap(label);
+    await tester.pumpAndSettle();
+    final width = find.byKey(const Key('room-width'));
+    await tester.tap(width);
+    tester.view.viewInsets = const FakeViewPadding(bottom:250);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pump();
+    expect(tester.testTextInput.isVisible,isTrue);
+    await tester.enterText(width,'450');
+    await tester.tap(find.widgetWithText(FilledButton,'Apply'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Room: 450'),findsOneWidget);
+  });
+
   testWidgets('furniture is placed in the 3D scene and tapped to select',
       (tester) async {
     await pumpPlanner(tester, furniture: [sofa()]);

@@ -8,6 +8,7 @@ class ARHitTestResult {
     this.type,
     this.distance,
     this.worldTransform, {
+    this.planeId,
     this.planeType,
     this.planeExtentX,
     this.planeExtentZ,
@@ -19,6 +20,7 @@ class ARHitTestResult {
 
   final Matrix4 worldTransform;
 
+  final int? planeId;
   final int? planeType;
 
   final double? planeExtentX;
@@ -37,6 +39,7 @@ ARHitTestResult _$ARHitTestResultFromJson(Map<String, dynamic> json) {
     const ARHitTestResultTypeConverter().fromJson(json['type'] as int),
     (json['distance'] as num).toDouble(),
     const MatrixConverter().fromJson(json['worldTransform'] as List),
+    planeId: (json['planeId'] as num?)?.toInt(),
     planeType: (json['planeType'] as num?)?.toInt(),
     planeExtentX: (planeExtent is Map ? planeExtent['x'] as num? : null)
         ?.toDouble(),
@@ -59,6 +62,7 @@ Map<String, dynamic> _$ARHitTestResultToJson(ARHitTestResult instance) {
   val['distance'] = instance.distance;
   writeNotNull('worldTransform',
       const MatrixConverter().toJson(instance.worldTransform));
+  writeNotNull('planeId', instance.planeId);
   writeNotNull('planeType', instance.planeType);
   if (instance.planeExtentX != null || instance.planeExtentZ != null) {
     writeNotNull('planeExtent', <String, dynamic>{

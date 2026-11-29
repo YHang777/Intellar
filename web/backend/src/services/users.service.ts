@@ -274,8 +274,9 @@ export function summariseRevenue(
     const goods = subtotal - discount;
     // Each order keeps the fee recorded when it was placed. Orders from before
     // fees were recorded use the fixed launch rate, never today's setting.
-    const fee = typeof o.platformFee === 'number'
-      ? o.platformFee
+    const recorded = typeof o.developerCredit === 'number' ? o.developerCredit : o.platformFee;
+    const fee = typeof recorded === 'number'
+      ? recorded
       : Math.round(goods * DEFAULT_COMMISSION_RATE * 100) / 100;
     grossSales += goods;
     platformRevenue += fee;

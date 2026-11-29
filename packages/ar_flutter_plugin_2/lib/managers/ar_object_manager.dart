@@ -134,13 +134,21 @@ class ARObjectManager {
     _channel.invokeMethod<String>('removeNode', {'name': node.name});
   }
 
-  Future<void> rotateNodeY(String name, double deltaYawRadians) async {
+  Future<int?> supportPlane(String name) => _channel.invokeMethod<int>('supportPlane', {'name': name});
+
+  Future<Matrix4?> worldPose(String name) async {
+    final values = await _channel.invokeListMethod<double>('worldPose', {'name': name});
+    return values?.length == 16 ? Matrix4.fromList(values!) : null;
+  }
+
+  Future<bool> rotateNodeY(String name, double deltaYawRadians) async {
     try {
-      await _channel.invokeMethod<void>('rotateNode', {
+      return await _channel.invokeMethod<bool>('rotateNode', {
         'name': name,
         'deltaYawRadians': deltaYawRadians,
-      });
+      }) ?? false;
     } on MissingPluginException {
+      return false;
     }
   }
 }

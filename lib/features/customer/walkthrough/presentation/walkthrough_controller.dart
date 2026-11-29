@@ -200,7 +200,7 @@ class WalkthroughController extends ChangeNotifier {
 
   // False when the piece cannot fit anywhere in this room at its current
   // orientation — the screen refuses the placement.
-  bool ghostFits(FurniturePlacement f) => placementFits(resolveGhost(f),
+  bool ghostFits(FurniturePlacement f) => placementFits(resolveGhost(f), others: furniture,
       roomW: roomW, roomH: roomH, walls: walls, interiorWalls: interiorWalls);
 
   FurniturePlacement place(FurniturePlacement f) {

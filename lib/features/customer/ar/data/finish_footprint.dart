@@ -37,7 +37,7 @@ class FinishFootprint {
     final z = transform.getColumn(2);
     return FinishFootprint._(
       kind,
-      transform.getTranslation(),
+      transform.getTranslation() + Vector3(0, kind == FinishKind.wall ? heightM / 2 : 0, 0),
       math.atan2(z.x, z.z),
       widthM,
       heightM,

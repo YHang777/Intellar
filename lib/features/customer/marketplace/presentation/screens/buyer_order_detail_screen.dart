@@ -1,3 +1,4 @@
+import '../../../../../services/invoice/record_export.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -269,6 +270,9 @@ class _OrderBody extends ConsumerWidget {
       padding: const EdgeInsets.fromLTRB(16, 60, 16, 24),
       children: [
         PageHeading(title: 'Order ${order.orderNumber}'),
+        Wrap(children: [for (final format in ['pdf','csv']) TextButton(
+          onPressed: () => exportRecord(context, 'Transaction ${order.orderNumber}', format, transactionRows(order)),
+          child: Text('Export '+format.toUpperCase()))]),
         const SizedBox(height: 16),
         _StatusCard(order: order),
         const SizedBox(height: 14),

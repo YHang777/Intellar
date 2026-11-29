@@ -46,7 +46,7 @@ class ArProductEntry {
     }
     final GlbBounds bounds;
     try {
-      bounds = GlbBounds.fromGlbBytes(file.readAsBytesSync());
+      bounds = GlbBounds.sceneFromGlbBytes(file.readAsBytesSync());
     } on GlbParseException catch (e) {
       throw StateError(
           'ArProductEntry.scaleToMeters: resolved GLB for "${product.id}" '

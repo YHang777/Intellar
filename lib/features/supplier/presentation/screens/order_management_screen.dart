@@ -1,3 +1,4 @@
+import '../../../../services/invoice/record_export.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -83,7 +84,7 @@ class _OrderManagementScreenState
                                 'buyers will show up here instantly.',
                           ),
                         )
-                      : _content(supplierId, filtered, all.length),
+                      : _content(supplierId, filtered, all),
         ),
       ),
     );
@@ -97,7 +98,7 @@ class _OrderManagementScreenState
     }
   }
 
-  Widget _content(String supplierId, List<Order> filtered, int total) {
+  Widget _content(String supplierId, List<Order> filtered, List<Order> all) {
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: EdgeInsets.fromLTRB(
@@ -115,6 +116,7 @@ class _OrderManagementScreenState
           ],
         ),
         const SizedBox(height: 16),
+        exportTransactions(all, supplierId: supplierId),
         FilterChipBar<_OrderBucket>(
           prefixIcon: Padding(
             padding: EdgeInsets.only(left: 4),
@@ -142,7 +144,7 @@ class _OrderManagementScreenState
           Padding(
             padding: const EdgeInsets.only(top: 12, bottom: 2),
             child: Text(
-              '${filtered.length} of $total orders',
+              '${filtered.length} of ${all.length} orders',
               style: GoogleFonts.poppins(
                 fontSize: 12,
                 color: AppColors.textHint,

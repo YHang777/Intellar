@@ -260,6 +260,7 @@ async function markOrderPaid(
     if (current === 'paid' || current === 'refunded') return false;
     txn.update(ref, {
       paymentStatus: 'paid',
+      ...(typeof data.platformFee === 'number' ? { developerCredit: data.platformFee } : {}),
       paidAt: isoNow(),
       paymentIntentId,
       ...(paymentMethod ? { paymentMethod } : {}),
@@ -660,23 +661,122 @@ function announceCancelled(
   );
 }
 
+type CommissionClaim = {
+  intent: string;
+  amount: number;
+  destination: string;
+  transferId: string;
+};
+
+function claimFrom(data: Record<string, unknown>): CommissionClaim {
+  return {
+    intent: asString(data.paymentIntentId),
+    amount: Math.round(asNumber(data.platformFee) * 100),
+    destination: asString(data.commissionDestination),
+    transferId: asString(data.commissionTransferId),
+  };
+}
+
+async function completeClaim(ref: DocumentReference, claim: CommissionClaim, client: Stripe) {
+  if (claim.transferId) return claim.transferId;
+  const group = 'commission_' + ref.id;
+  const params = {transfer_group: group, limit: 1};
+  const existing = (await client.transfers.list(params)).data[0];
+  let transfer = existing;
+  if (!transfer) {
+    const payment = await client.paymentIntents.retrieve(claim.intent);
+    if (payment.livemode || payment.status !== 'succeeded' || payment.currency !== 'myr' ||
+        typeof payment.latest_charge !== 'string') {
+      throw new ApiError(409, 'PAYMENT_UNAVAILABLE', 'A completed MYR test payment is required.');
+    }
+    transfer = await client.transfers.create({
+      amount: claim.amount, currency:'myr', destination:claim.destination,
+      transfer_group:group, source_transaction:payment.latest_charge,
+      metadata:{orderId:ref.id,purpose:'software-house-commission'},
+    }, {idempotencyKey:group});
+  }
+  if (transfer.livemode || transfer.amount !== claim.amount || transfer.destination !== claim.destination) {
+    throw new ApiError(409, 'TRANSFER_MISMATCH', 'The Stripe transfer needs reconciliation.');
+  }
+  await ref.update({commissionTransferId:transfer.id});
+  const updated = asRecord((await ref.get()).data());
+  if (updated.paymentStatus === 'refunded') {
+    await reverseClaim(ref,updated,client);
+    throw new ApiError(409,'ORDER_REFUNDED','The payment was refunded and its transfer was reversed.');
+  }
+  return transfer.id;
+}
+
+export async function receiveCommission(orderId: string, db = fbDb(), client = stripe(),
+    destination = process.env.STRIPE_COMMISSION_ACCOUNT || '') {
+  if (!env.stripeSecretKey.startsWith('sk_test_')) {
+    throw new ApiError(409, 'TEST_MODE_REQUIRED','Commission claims require a Stripe test secret key.');
+  }
+  const ref = db.collection('orders').doc(orderId);
+  const claim = await db.runTransaction(async txn => {
+    const snap = await txn.get(ref);
+    const data = asRecord(snap.data());
+    const request = claimFrom(data);
+    if (!snap.exists || data.paymentStatus !== 'paid' || data.status === 'cancelled' ||
+        data.commissionRefunding || !request.intent || request.amount <= 0) {
+      throw new ApiError(409,'COMMISSION_UNAVAILABLE','This order has no claimable paid commission.');
+    }
+    if (!request.destination) {
+      if (!/^acct_[A-Za-z0-9]+$/.test(destination)) {
+        throw new ApiError(503,'RECIPIENT_REQUIRED','Configure the software house test connected account on the server.');
+      }
+      request.destination = destination;
+      txn.update(ref,{commissionDestination:destination});
+    }
+    return request;
+  });
+  return completeClaim(ref,claim,client);
+}
+
+async function reserveRefund(db: Firestore, ref: DocumentReference) {
+  return db.runTransaction(async txn => {
+    const snap = await txn.get(ref);
+    const data = asRecord(snap.data());
+    if (!snap.exists || data.paymentStatus !== 'paid' || !data.paymentIntentId) return null;
+    txn.update(ref,{commissionRefunding:true});
+    return data;
+  });
+}
+
+async function reverseClaim(ref: DocumentReference, data: Record<string,unknown>, client:Stripe) {
+  const claim = claimFrom(data);
+  if (!claim.destination || data.commissionReversalId) return;
+  const transfer = claim.transferId
+    ? await client.transfers.retrieve(claim.transferId)
+    : (await client.transfers.list({transfer_group:'commission_'+ref.id,limit:1})).data[0];
+  if (!transfer) return;
+  const id = transfer.id;
+  if (transfer.metadata.orderId !== ref.id || transfer.destination !== claim.destination || transfer.amount !== claim.amount) {
+    throw new ApiError(409,'TRANSFER_MISMATCH','The commission transfer needs reconciliation.');
+  }
+  if (!transfer.reversed) {
+    const reversal = await client.transfers.createReversal(id,{}, {idempotencyKey:'reverse_commission_'+ref.id});
+    await ref.update({commissionReversalId:reversal.id});
+  } else {
+    await ref.update({commissionReversalId:transfer.reversals.data[0]?.id || id});
+  }
+}
+
 /**
  * Idempotent Stripe refund for a paid order — shared by the app's cancel
  * endpoint and the admin PATCH cancel path. Returns false when there is
  * nothing to refund (already refunded, unpaid, or predates Stripe).
  */
+
 export async function refundOrderIfPaid(
   orderId: string,
   dbOverride?: Firestore
 ): Promise<boolean> {
   const db = dbOverride ?? fbDb();
   const ref = db.collection('orders').doc(orderId);
-  const snap = await ref.get();
-  if (!snap.exists) return false;
-  const data = asRecord(snap.data());
-  if (asString(data.paymentStatus) !== 'paid') return false;
+  const data = await reserveRefund(db,ref);
+  if (!data) return false;
   const paymentIntentId = asString(data.paymentIntentId);
-  if (!paymentIntentId) return false;
   try {
     await stripe().refunds.create({ payment_intent: paymentIntentId });
   } catch (err) {
@@ -694,6 +794,7 @@ export async function refundOrderIfPaid(
     }
   }
   await markRefunded(db, orderId, asNumber(data.total));
+  await reverseClaim(ref,data,stripe());
   return true;
 }
 
@@ -792,6 +893,7 @@ async function markRefunded(db: Firestore, orderId: string, amount: number): Pro
     txn.update(ref, {
       paymentStatus: 'refunded',
       refundStatus: 'processed',
+      ...(typeof current.developerCredit === 'number' ? { developerCredit: 0 } : {}),
       refundAmount: amount,
     });
     return current.items;
@@ -906,16 +1008,24 @@ export async function handleStripeWebhook(
     );
   }
   let event: Stripe.Event;
+  let connectedEvent = false;
   try {
-    event = stripe().webhooks.constructEvent(
-      rawBody,
-      signature,
-      env.stripeWebhookSecret.trim()
-    );
+    event = stripe().webhooks.constructEvent(rawBody,signature,env.stripeWebhookSecret.trim());
   } catch {
-    throw new ApiError(400, 'BAD_SIGNATURE', 'Invalid webhook signature.');
+    const secret = process.env.STRIPE_CONNECT_WEBHOOK_SECRET?.trim();
+    if (!secret) throw new ApiError(400,'BAD_SIGNATURE','Invalid webhook signature.');
+    try {event = stripe().webhooks.constructEvent(rawBody,signature,secret);connectedEvent = true;}
+    catch {throw new ApiError(400,'BAD_SIGNATURE','Invalid webhook signature.');}
   }
 
+  if (connectedEvent || event.account) {
+    if (event.type === 'payout.paid' || event.type === 'payout.failed' ||
+        event.type === 'payout.updated' || event.type === 'payout.canceled') {
+      const {syncCommissionPayout} = await import('./commission-payout.service');
+      await syncCommissionPayout(event.account,event.data.object);
+    }
+    return;
+  }
   const db = dbOverride ?? fbDb();
   if (event.type === 'payment_intent.succeeded') {
     const pi = event.data.object as Stripe.PaymentIntent;
@@ -927,6 +1037,31 @@ export async function handleStripeWebhook(
         : '';
     await markOrderPaid(db, orderId, pi.id, method === 'fpx' ? 'fpx' : 'card');
     return;
+  }
+  if (event.type === 'transfer.created') {
+    const transfer = event.data.object;
+    const id = transfer.metadata.orderId;
+    if (transfer.livemode || !id || transfer.metadata.purpose !== 'software-house-commission' ||
+        transfer.transfer_group !== 'commission_' + id) return;
+    const ref = db.collection('orders').doc(id);
+    const snap = await ref.get();
+    const data = asRecord(snap.data());
+    if (!snap.exists || data.commissionDestination !== transfer.destination ||
+        claimFrom(data).amount !== transfer.amount) return;
+    await ref.update({commissionTransferId:transfer.id});
+    if (data.paymentStatus === 'refunded') await reverseClaim(ref,{...data,commissionTransferId:transfer.id},stripe());
+    return;
+  }
+  if (event.type === 'charge.refunded' && event.data.object.refunded) {
+    const charge = event.data.object;
+    if (typeof charge.payment_intent !== 'string') return;
+    const orders = await db.collection('orders').where('paymentIntentId','==',charge.payment_intent).limit(1).get();
+    const ref = orders.docs[0]?.ref;
+    if (!ref) return;
+    const data = await reserveRefund(db,ref);
+    if (data) await markRefunded(db,ref.id,asNumber(data.total));
+    const current = asRecord((await ref.get()).data());
+    if (current.paymentStatus === 'refunded') await reverseClaim(ref,current,stripe());
   }
   // payment_intent.payment_failed is deliberately ignored: the sheet may
   // still be retrying. Cleanup happens via the app's abandon call or sweep.

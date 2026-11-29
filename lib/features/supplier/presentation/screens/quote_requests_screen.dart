@@ -1,3 +1,4 @@
+import '../../../../services/invoice/record_export.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -73,6 +74,7 @@ class QuoteRequestsScreen extends ConsumerWidget {
           16, 60, 16, MediaQuery.paddingOf(context).bottom + 24),
       children: [
         const PageHeading(title: 'Quote requests'),
+        exportQuotes(quotes),
         const SizedBox(height: 12),
         const QuoteRequestsBanner(),
         const SizedBox(height: 6),

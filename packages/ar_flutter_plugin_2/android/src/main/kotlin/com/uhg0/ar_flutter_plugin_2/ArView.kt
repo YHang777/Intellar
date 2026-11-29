@@ -98,6 +98,29 @@ class ArView(
     private val sessionChannel: MethodChannel = MethodChannel(messenger, "arsession_$id")
     private val objectChannel: MethodChannel = MethodChannel(messenger, "arobjects_$id")
     private val anchorChannel: MethodChannel = MethodChannel(messenger, "aranchors_$id")
+    private val tiles = mutableMapOf<String, TileSize>()
+    private val supportPlanes = mutableMapOf<String, Int>()
+
+    private fun tileFits(name: String?, x: Double, y: Double, z: Double, yaw: Double): Boolean {
+        val tile = tiles[name] ?: return true
+        val candidate = TileFootprint(tile, x, y, z, yaw)
+        for ((otherName, size) in tiles) {
+            if (otherName == name) continue
+            val m = nodesMap[otherName]?.worldTransform?.toFloatArray() ?: continue
+            val other = TileFootprint(size, m[12].toDouble(), m[13].toDouble(), m[14].toDouble(),
+                atan2(m[8].toDouble(), m[10].toDouble()))
+            if (candidate.overlaps(other)) return false
+        }
+        return true
+    }
+
+    private fun canTurnTile(node: ModelNode, delta: Double): Boolean {
+        if (!tiles.containsKey(node.name)) return true
+        val m = node.worldTransform.toFloatArray()
+        return tileFits(node.name, m[12].toDouble(), m[13].toDouble(), m[14].toDouble(),
+            atan2(m[8].toDouble(), m[10].toDouble()) + delta)
+    }
+
     private val nodesMap = mutableMapOf<String, ModelNode>()
     private var planeCount = 0
     private var selectedNode: Node? = null
@@ -366,6 +389,11 @@ class ArView(
                 "transformationChanged" -> {
                     handleTransformNode(call, result)
                 }
+                "supportPlane" -> result.success(supportPlanes[call.argument<String>("name")])
+                "worldPose" -> {
+                    val name = call.argument<String>("name")
+                    result.success(nodesMap[name]?.worldTransform?.toFloatArray()?.toList())
+                }
                 "rotateNode" -> {
                     handleRotateNode(call, result)
                 }
@@ -464,7 +492,7 @@ class ArView(
                 }
                  3 -> { //fileSystemAppFolderGLTF2
                     val documentsPath = viewContext.getApplicationInfo().dataDir
-                    val fileLocation = documentsPath + "/app_flutter/" + nodeData["uri"] as String
+                    fileLocation = java.io.File(documentsPath + "/app_flutter", fileLocation).toURI().toString()
                  }
                 else -> {
                     return null
@@ -499,7 +527,7 @@ class ArView(
             sceneView.modelLoader.loadModelInstance(fileLocation)?.let { modelInstance ->
                 object : ModelNode(
                     modelInstance = modelInstance,
-                    scaleToUnits = transformation.first().toFloat(),
+                    scaleToUnits = sqrt(transformation.take(3).sumOf { it * it }).toFloat(),
                 ) {
                     // Rotation teleport guard + twist-seam baseline (see
                     // onRotate / onRotateEnd below).
@@ -551,7 +579,9 @@ class ArView(
                                         ) {
                                             return@firstOrNull false
                                         }
-                                        if (horizontalOnly) {
+                                        if (fpData?.get("finishKind") == "wall") {
+                                            trackable.type == Plane.Type.VERTICAL
+                                        } else if (horizontalOnly) {
                                             // Floor-bound item: ONLY real
                                             // upward-facing horizontal
                                             // planes are valid drag
@@ -585,7 +615,9 @@ class ArView(
                                                 hit.trackable as? Plane,
                                             )
                                         }
-                                        if (allowed) {
+                                        val pose = worldTransform.toFloatArray()
+                                        if (allowed && tileFits(name, t[0].toDouble(), t[1].toDouble(), t[2].toDouble(), atan2(pose[8].toDouble(),pose[10].toDouble()))) {
+                                            name?.let { supportPlanes[it] = planeIdFor(hit.trackable as Plane) }
                                             anchorNode.worldPosition =
                                                 Position(t[0], t[1], t[2])
                                         }
@@ -666,7 +698,7 @@ class ArView(
                         } else if (deltaRad < -Math.PI.toFloat()) {
                             deltaRad += (2.0 * Math.PI).toFloat()
                         }
-                        if (deltaRad != 0f) {
+                        if (deltaRad != 0f && canTurnTile(this, -deltaRad.toDouble())) {
                             // fromAxisAngle takes DEGREES in this kotlin-math
                             // build (it internally multiplies by π/180).
                             val deltaYawDeg =
@@ -745,9 +777,13 @@ class ArView(
                     try {
                         buildModelNode(dict_node)?.let { node ->
                             anchorNode.addChildNode(node)
-                            sceneView.addChildNode(anchorNode)
                             node.name?.let { nodeName ->
                                 nodesMap[nodeName] = node
+                                val data = dict_node["data"] as? Map<*, *>
+                                val w = data?.get("finishWidth") as? Number
+                                val h = data?.get("finishHeight") as? Number
+                                if (w != null && h != null) tiles[nodeName] = TileSize(data["finishKind"] == "wall", w.toDouble(), h.toDouble())
+                                (data?.get("planeId") as? Number)?.let { supportPlanes[nodeName] = it.toInt() }
                             }
                             result.success(true)
                         } ?: result.success(false)
@@ -1309,6 +1345,8 @@ class ArView(
                 // Nettoyer les ressources du nœud
                 node.destroy()
                 // Enfin le retirer de notre Map
+                tiles.remove(nodeName)
+                supportPlanes.remove(nodeName)
                 nodesMap.remove(nodeName)
                 
                 Log.d(TAG, "Node removed successfully and destroyed")
@@ -1351,6 +1389,10 @@ class ArView(
             val node = nodesMap[name]
             if (node == null) {
                 result.error("NODE_NOT_FOUND", "Node with name $name not found", null)
+                return
+            }
+            if (!canTurnTile(node, deltaYawRad)) {
+                result.success(false)
                 return
             }
             val deltaYawDeg = (deltaYawRad.toFloat()) * RADIANS_TO_DEGREES
@@ -1666,6 +1708,7 @@ class ArView(
                 ),
             // 1 = horizontal (upward-facing), 2 = vertical,
             // 0 = downward-facing (ceiling) / unknown.
+            "planeId" to planeIdFor(plane),
             "planeType" to when (plane.type) {
                 Plane.Type.HORIZONTAL_UPWARD_FACING -> 1
                 Plane.Type.VERTICAL -> 2
@@ -2406,6 +2449,8 @@ class ArView(
         // SIGSEGV'd in libarcore_c (device tombstone 2026-11-10 21:21:08).
         latestFrame = null
         lastFrameAtMs = 0L
+        tiles.clear()
+        supportPlanes.clear()
         nodesMap.clear()
         livePlanes.clear()
         planeLastFreshAt.clear()

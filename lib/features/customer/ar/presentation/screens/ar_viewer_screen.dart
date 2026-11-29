@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import '../../data/ar_previews.dart' show arLayoutDirectory;
 import 'dart:math' as math;
 
 import 'package:ar_flutter_plugin_2/ar_flutter_plugin.dart';
@@ -112,7 +115,6 @@ class _PendingFinish {
   const _PendingFinish({
     required this.kindWord,
     required this.label,
-    required this.nodeName,
     required this.filePath,
     required this.scaleMeters,
     required this.footprintWidthM,
@@ -124,7 +126,6 @@ class _PendingFinish {
 
   final String label;
 
-  final String nodeName;
 
   final String filePath;
 
@@ -210,6 +211,8 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   String? _arError;
   bool _planesFound = false;
   bool _busy = false;
+  Directory? _layoutToPlace;
+  final String _planeSession = DateTime.now().microsecondsSinceEpoch.toString();
 
   bool _checking = true;
   bool _arCoreAvailable = false;
@@ -1069,6 +1072,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         minFloorPaintY = paintY;
       }
       final quad = PlaneQuad(
+        planeId:p.id == 0 ? null : p.id,
         center: Vector3(
           lk != null ? lk.centerX : p.centerX,
           paintY,
@@ -1247,6 +1251,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       h.distance,
       wallHitPose(h),
       planeType: 2,
+      planeId:h.wall.planeId,
       planeExtentX: h.wall.extentX,
       planeExtentZ: h.wall.extentZ,
     );
@@ -1273,6 +1278,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       h.distance,
       Matrix4.translationValues(h.point.x, h.point.y, h.point.z),
       planeType: 1,
+      planeId:h.floor.planeId,
       planeExtentX: h.floor.extentX,
       planeExtentZ: h.floor.extentZ,
     );
@@ -1614,6 +1620,13 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
 
   Future<void> _onPlaneOrPointTap(List<ARHitTestResult> hits) async {
     if (_busy) return;
+    final layout = _layoutToPlace;
+    if (layout != null) {
+      final planes = hits.where((hit) => hit.type == ARHitTestResultType.plane);
+      if (planes.isEmpty) { _showMessage("Tap a scanned surface."); return; }
+      await _restoreLayout(layout, planes.first);
+      return;
+    }
     if (hits.isEmpty &&
         _reticleIntent != PlacementType.wall &&
         _paintedFloorHitAt(_lastTapPx) == null) {
@@ -1698,6 +1711,8 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         _markScanCoachDone();
       });
       if (entry.isProduct) _showProductChip();
+    } catch (_) {
+      if (mounted) _showMessage("Could not load this model. Select it again or choose another item.");
     } finally {
       _busy = false;
     }
@@ -1996,6 +2011,15 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     final bake = cutoutBaker;
     if (bake != null) await bake(transform);
 
+    if (hit.planeId != null) {
+      node.data?['planeId'] = hit.planeId;
+    } else {
+      final plane = hit.worldTransform;
+      final normal = plane.getColumn(1);
+      final location = plane.getTranslation();
+      final distance = normal.x * location.x + normal.y * location.y + normal.z * location.z;
+      node.data?['sourcePlaneId'] = 'estimated-${hit.planeType}-${(normal.x*10).round()}-${(normal.z*10).round()}-${(distance*10).round()}';
+    }
     final anchor = ARPlaneAnchor(transformation: transform);
     final anchorOk = await _anchors?.addAnchor(anchor) ?? false;
     if (anchorOk != true) {
@@ -2178,7 +2202,71 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   Future<void> _armFloorPlacement() =>
       _prepareFinishPlacement(isFloor: true);
 
-  Future<void> _armWallPlacement() => _prepareFinishPlacement(isFloor: false);
+  double _panelWidth = RoomFinishCatalog.wallWidthM;
+  double _panelHeight = RoomFinishCatalog.wallHeightM;
+
+  Future<void> _armWallPlacement() async {
+    var width = _panelWidth.toString(), height = _panelHeight.toString();
+    String? error;
+    final dimensions = await showDialog<(double, double)>(
+      context: context,
+      builder:
+          (dialog) => StatefulBuilder(
+            builder:
+                (_, refresh) => AlertDialog(
+                  title: const Text('Wall tile dimensions'),
+                  content: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        TextFormField(
+                          initialValue: width,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(labelText: 'Width (m)'),
+                          onChanged: (v) => width = v,
+                        ),
+                        TextFormField(
+                          initialValue: height,
+                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                          decoration: const InputDecoration(labelText: 'Height (m)'),
+                          onChanged: (v) => height = v,
+                        ),
+                        if (error != null) Text(error!),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(dialog),
+                      child: const Text('Cancel'),
+                    ),
+                    FilledButton(
+                      onPressed: () {
+                        final w = double.tryParse(width), h = double.tryParse(height);
+                        if (w == null ||
+                            h == null ||
+                            !w.isFinite ||
+                            !h.isFinite ||
+                            w < 0.05 ||
+                            h < 0.05 ||
+                            w > 10 ||
+                            h > 10) {
+                          refresh(() => error = 'Enter dimensions between 0.05 and 10 metres.');
+                          return;
+                        }
+                        Navigator.pop(dialog, (w, h));
+                      },
+                      child: const Text('Place tile'),
+                    ),
+                  ],
+                ),
+          ),
+    );
+    if (dimensions == null || !mounted) return;
+    _panelWidth = dimensions.$1;
+    _panelHeight = dimensions.$2;
+    await _prepareFinishPlacement(isFloor: false);
+  }
 
   Future<void> _prepareFinishPlacement({required bool isFloor}) async {
     if (_arming) return;
@@ -2195,21 +2283,19 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       final bytes = isFloor
           ? generateFloorGlb(finish: floorFinish!)
           : generateWallGlb(
+              widthM: _panelWidth, heightM: _panelHeight,
               finish: WallFinish(
                 type: selection.wallType,
                 colorArgb: selection.wallColorArgb,
               ));
       final colorArgb =
           isFloor ? selection.floorColorArgb : selection.wallColorArgb;
-      final typeName =
-          (isFloor ? selection.floorType.name : selection.wallType.name)
-              .toLowerCase();
       final fileName = isFloor
           ? 'finish_floor_${selection.floorType.name}_'
               '${_hexColor(colorArgb)}_'
               '${_sizeToken(selection.floorSizeM)}m.glb'
           : 'finish_wall_${selection.wallType.name}_'
-              '${_hexColor(colorArgb)}.glb';
+              '${_hexColor(colorArgb)}_${_panelWidth}x$_panelHeight.glb';
       final path = await saveGlbToAppDocuments(bytes, fileName: fileName);
 
       final bounds = _glbBounds(bytes);
@@ -2236,8 +2322,6 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         _pendingFinish = _PendingFinish(
           kindWord: kindWord,
           label: label,
-          nodeName: '${kindWord}_${typeName.toLowerCase()}_'
-              '${_hexColor(colorArgb)}',
           filePath: path,
           scaleMeters: scaleMeters,
           footprintWidthM: footprintWidthM,
@@ -2267,15 +2351,13 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
           ? selection.floorSizeM
           : RoomFinishCatalog.defaultFloorSizeM;
     }
-    return RoomFinishCatalog.wallHeightM;
+    return math.max(_panelWidth,_panelHeight);
   }
 
   static String _hexColor(int argb) => argb.toRadixString(16).padLeft(8, '0');
 
   static String _sizeToken(double meters) =>
-      meters == meters.roundToDouble()
-          ? '${meters.round()}'
-          : meters.toStringAsFixed(1);
+      meters == meters.roundToDouble() ? '${meters.round()}' : meters.toString();
 
   // Re-bake the floor GLB with cut-outs around detected objects at the
   // final transform, then swap the node's uri (unique filename — the model
@@ -2333,8 +2415,8 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         type: NodeType.fileSystemAppFolderGLB,
         uri: Uri.file(pending.filePath).toString(),
         scale: Vector3.all(pending.scaleMeters),
-        name: pending.nodeName,
-        data: {'horizontalOnly': pending.kindWord == 'floor'},
+        data: {'horizontalOnly': pending.kindWord == 'floor', 'finishKind': pending.kindWord,
+          'finishWidth':pending.footprintWidthM, 'finishHeight':pending.footprintHeightM},
       );
       final isFloor = pending.kindWord == 'floor';
       final requiredPlacement =
@@ -2434,8 +2516,9 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     }
     if (entry == null) return;
     try {
-      await _objects?.rotateNodeY(entry.node.name, deltaYawRad);
+      if (await _objects?.rotateNodeY(entry.node.name, deltaYawRad) != true) return;
     } catch (_) {
+      return;
     }
     final fp = entry.footprint;
     if (fp != null) {
@@ -3677,9 +3760,12 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
               onTap: () => Navigator.of(sheet).pop(key),
             );
         return SafeArea(
-          child: Column(
+          child: SingleChildScrollView(child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (_placed.isNotEmpty) item('saveLayout', Icons.save_outlined, 'Save layout', 'Keep the models and their positions on this device'),
+              if (_layoutToPlace != null) item('cancelLoad', Icons.close, 'Cancel placement', 'Return to placing individual models'),
+              if (_placed.isEmpty) item('loadLayout', Icons.folder_open, 'Open layout', 'Place a saved arrangement in this room'),
               item('photo', Icons.add_a_photo_outlined, 'Save photo',
                   'Keep a picture of this view'),
               item('photos', Icons.collections_outlined, 'My AR photos',
@@ -3701,12 +3787,18 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
                     danger: true),
               const SizedBox(height: 8),
             ],
-          ),
+          )),
         );
       },
     );
     if (!mounted || action == null) return;
     switch (action) {
+      case 'saveLayout':
+        await _saveLayout();
+      case 'loadLayout':
+        await _chooseLayout();
+      case 'cancelLoad':
+        _layoutToPlace = null;
       case 'photo':
         await _savePreview();
       case 'photos':
@@ -3719,6 +3811,190 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         setState(() => _overlayShown = !_overlayVisible);
       case 'clear':
         await _clearAll();
+    }
+  }
+
+
+
+  Future<Directory> _layoutsDirectory() => arLayoutDirectory(
+    ProviderScope.containerOf(context,listen:false).read(arPreviewStoreProvider).ownerId);
+
+  Future<Matrix4> _layoutOrigin(Vector3 position) async {
+    final camera = await _session?.getCameraPose();
+    if (camera == null) throw StateError('Tracking unavailable');
+    final axis = camera.getColumn(2);
+    return Matrix4.translation(position)..rotateY(math.atan2(axis.x, axis.z));
+  }
+
+  Future<void> _saveLayout() async {
+    if (_busy || _placed.isEmpty) return;
+    _busy = true;
+    Directory? draft;
+    try {
+      final root = await _layoutsDirectory();
+      final target = '${root.path}/${DateTime.now().millisecondsSinceEpoch}';
+      draft = await Directory('$target.tmp').create();
+      final rows = <Map<String, dynamic>>[];
+      Matrix4? inverse;
+      for (final item in List.of(_placed)) {
+        final world = await _objects?.worldPose(item.node.name);
+        if (world == null) throw StateError('Missing pose');
+        final position = Vector3.zero(),
+            rotation = Quaternion.identity(),
+            scale = Vector3.zero();
+        world.decompose(position, rotation, scale);
+        inverse ??= Matrix4.inverted(await _layoutOrigin(position));
+        final relative = inverse * Matrix4.compose(position, rotation, Vector3.all(1));
+        final node = item.node.toMap()..remove('name');
+        if (item.node.type == NodeType.fileSystemAppFolderGLB) {
+          final file = '${rows.length}.glb';
+          await File.fromUri(Uri.parse(item.node.uri)).copy('${draft.path}/$file');
+          node['uri'] = file;
+        }
+        final trackedPlane = await _objects?.supportPlane(item.node.name);
+        rows.add({
+          'label': item.label,
+          'planeSession': trackedPlane != null ? _planeSession : item.node.data?['sourcePlaneSession'] ?? _planeSession,
+          'planeId': trackedPlane ?? item.node.data?['sourcePlaneId'] ?? item.node.data?['planeId'],
+          'node': node,
+          'pose': relative.storage.toList(),
+          if (item.footprint case final fp?) 'finish': [fp.kind.name, fp.widthM, fp.heightM],
+        });
+      }
+      try {
+        final image = await _session?.snapshotBytes().timeout(const Duration(seconds:3));
+        if (image != null && image.isNotEmpty) await File('${draft.path}/preview.png').writeAsBytes(image);
+      } catch (_) {
+        // Model records remain available when the AR camera cannot provide a still.
+      }
+      await File('${draft.path}/layout.json').writeAsString(jsonEncode(rows), flush: true);
+      await draft.rename(target);
+      draft = null;
+      if (mounted) _showMessage('AR layout saved on this device.');
+    } catch (_) {
+      if (mounted)
+        _showMessage('Could not save the layout. Keep the camera tracking and try again.');
+    } finally {
+      _busy = false;
+      if (draft != null && await draft.exists()) await draft.delete(recursive: true);
+    }
+  }
+
+  Future<void> _chooseLayout() async {
+    try {
+      final root = await _layoutsDirectory();
+      final dirs =
+          await root
+              .list()
+              .where((e) => e is Directory && !e.path.endsWith('.tmp'))
+              .cast<Directory>()
+              .toList();
+      dirs.sort((a, b) => b.path.compareTo(a.path));
+      if (!mounted) return;
+      if (dirs.isEmpty) {
+        _showMessage('No saved AR layouts yet.');
+        return;
+      }
+      final selected = await showDialog<Directory>(
+        context: context,
+        builder:
+            (ctx) => SimpleDialog(
+              title: const Text('Saved AR layouts'),
+              children: [
+                for (final dir in dirs)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(ctx, dir),
+                    child: Text(
+                      DateTime.fromMillisecondsSinceEpoch(
+                        int.parse(dir.uri.pathSegments.where((s) => s.isNotEmpty).last),
+                      ).toLocal().toString().split('.').first,
+                    ),
+                  ),
+              ],
+            ),
+      );
+      if (selected != null && mounted) {
+        _layoutToPlace = selected;
+        _showMessage('Face the original direction and tap where the first item belongs.');
+      }
+    } catch (_) {
+      if (mounted) _showMessage('Could not open saved layouts.');
+    }
+  }
+
+  Future<void> _restoreLayout(Directory dir, ARHitTestResult hit) async {
+    _busy = true;
+    final added = <_PlacedItem>[];
+    final anchors = <ARPlaneAnchor>[];
+    try {
+      final rows = jsonDecode(await File('${dir.path}/layout.json').readAsString()) as List;
+      final firstData = rows.first['node']['data'];
+      final needsFloor = firstData?['horizontalOnly'] == true;
+      if (needsFloor && !ArPlacementPolicy.isHorizontalPlane(hit)) {
+        _showMessage('Tap a scanned floor to restore this layout.');
+        return;
+      }
+      final origin = await _layoutOrigin(hit.worldTransform.getTranslation());
+      for (final row in rows) {
+        final transform = origin * Matrix4.fromList(List<double>.from(row['pose']));
+        final map = Map<String, dynamic>.from(row['node']);
+        if (map['type'] == NodeType.fileSystemAppFolderGLB.index) {
+          map['uri'] = File('${dir.path}/${map['uri']}').uri.toString();
+        }
+        final data = Map<String,dynamic>.from(map['data'] ?? {})..remove('planeId');
+        data['sourcePlaneId'] = row['planeId'];
+        data['sourcePlaneSession'] = row['planeSession'];
+        if (identical(row,rows.first) && hit.planeId != null) data['planeId'] = hit.planeId;
+        if (row['finish'] case [final kind,final width,final height]) {
+          data.addAll({'finishKind':kind,'finishWidth':width,'finishHeight':height});
+        }
+        final node = ARNode(
+          type: NodeType.values[map['type']],
+          uri: map['uri'],
+          transformation: Matrix4.fromList(List<double>.from(map['transformation'])),
+          data: data,
+        );
+        final anchor = ARPlaneAnchor(transformation: transform);
+        if (await _anchors?.addAnchor(anchor) != true) throw StateError('Anchor failed');
+        anchors.add(anchor);
+        if (await _objects?.addNode(node, planeAnchor: anchor) != true)
+          throw StateError('Model failed');
+        final f = row['finish'];
+        added.add(
+          _PlacedItem(
+            row['label'],
+            node,
+            anchor,
+            footprint:
+                f == null
+                    ? null
+                    : FinishFootprint.fromTransform(
+                      FinishKind.values.byName(f[0]),
+                      transform,
+                      widthM: f[1],
+                      heightM: f[2],
+                    ),
+          ),
+        );
+      }
+      if (!mounted) throw StateError('Session ended');
+      setState(() {
+        _layoutToPlace = null;
+        _placed.addAll(added);
+        _sessionWasLive = true;
+      });
+      _showMessage('Layout restored.');
+    } catch (_) {
+      for (final item in added) {
+        await _objects?.removeNode(item.node);
+      }
+      for (final a in anchors) {
+        await _anchors?.removeAnchor(a);
+      }
+      if (mounted)
+        _showMessage('Could not restore this layout. Scan the surface and try again.');
+    } finally {
+      _busy = false;
     }
   }
 

@@ -138,3 +138,9 @@ class ArPreviewStore {
     );
   }
 }
+
+Future<Directory> arLayoutDirectory(String? ownerId) async {
+  final root = await getApplicationDocumentsDirectory();
+  final owner = base64Url.encode(utf8.encode(ownerId ?? 'guest'));
+  return Directory('${root.path}/ar_layouts/$owner').create(recursive:true);
+}
