@@ -133,11 +133,14 @@ class SupabaseRoomDesignDatasource {
 
   Stream<List<RoomDesign>> watchDesigns(String userId) async* {
     yield await getDesigns(userId);
-    await for (final _
-        in Stream.periodic(pollInterval).asyncExpand((_) async* {
-      yield await getDesigns(userId);
-    })) {
-      yield await getDesigns(userId);
+    await for (final _ in Stream.periodic(pollInterval)) {
+      // A failed refresh (app paused behind a file picker, flaky network)
+      // keeps the list on screen; the next tick tries again.
+      List<RoomDesign>? latest;
+      try {
+        latest = await getDesigns(userId);
+      } catch (_) {}
+      if (latest != null) yield latest;
     }
   }
 

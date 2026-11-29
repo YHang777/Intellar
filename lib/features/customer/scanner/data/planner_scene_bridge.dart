@@ -215,6 +215,9 @@ class PlannerSceneBridge {
 
   Future<void> _syncChain = Future<void>.value();
 
+  // Completes once every queued furniture sync (model loads) has landed.
+  Future<void> get settled => _syncChain;
+
   // Syncs run strictly one after another: a stand-in add still in flight
   // must never land after (and over) the real model that replaced it.
   Future<void> syncFurniture(List<FurniturePlacement> items) {

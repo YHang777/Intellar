@@ -4,15 +4,16 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../../core/utils/formatters.dart';
-import '../../features/customer/scanner/data/room_fit.dart' show footprintW, footprintH;
 import '../../models/order.dart';
 import '../../models/product.dart';
 import '../../models/quote_request.dart';
 import '../../models/room_design.dart';
 import '../../shared/widgets/app_feedback.dart';
+import 'floor_plan_pdf.dart';
 import 'pdf_kit.dart';
 
 enum ExportFormat { pdf, csv }
@@ -52,6 +53,11 @@ class ExportSpec<T> {
 
 // ── Transactions ──
 
+// A seller's copy never lists orders that hold none of their items.
+List<Order> _withShare(List<Order> orders, String? supplierId) => supplierId == null
+    ? orders
+    : [for (final o in orders) if (o.items.any((i) => i.supplierId == supplierId)) o];
+
 List<List<Object?>> transactionCsv(List<Order> orders, {String? supplierId}) => [
       [
         'Order', 'Placed', 'Order status', 'Payment status', 'Paid at', 'Payment method', 'Payment reference',
@@ -62,16 +68,26 @@ List<List<Object?>> transactionCsv(List<Order> orders, {String? supplierId}) => 
         supplierId == null ? 'Order total (RM)' : 'Your total (RM)',
         'Refund (RM)',
       ],
-      for (final o in orders)
+      for (final o in _withShare(orders, supplierId))
         for (final (items, sub, disc, tax, total) in [_share(o, supplierId)])
           for (final i in items)
             [
-              o.orderNumber, _date(o.createdAt), o.status.name, o.paymentStatus.label, _date(o.paidAt),
+              o.orderNumber, _date(o.createdAt), o.status.label, o.paymentStatus.label, _date(o.paidAt),
               o.paymentMethodLabel, o.paymentIntentId, o.customerName, o.customerEmail, o.customerPhone,
               i.productId, i.name, i.quantity, _rm(i.unitPrice), _rm(i.lineTotal),
-              _rm(sub), _rm(disc), _rm(tax), _rm(total), o.refundAmount == null ? '' : _rm(o.refundAmount!),
+              _rm(sub), _rm(disc), _rm(tax), _rm(total), _refundShare(o, total) == 0 ? '' : _rm(_refundShare(o, total)),
             ],
     ];
+
+// A seller's copy carries its pro-rata slice of a refund, never the whole
+// order's refund.
+int _refundShare(Order o, int shareTotal) {
+  final refund = (o.refundAmount ??
+      (o.paymentStatus == PaymentStatus.refunded ? o.total : 0)).clamp(0, o.total);
+  if (refund <= 0 || o.total <= 0) return 0;
+  if (shareTotal >= o.total) return refund;
+  return (refund * shareTotal / o.total).round().clamp(0, shareTotal);
+}
 
 (List<OrderItem>, int, int, int, int) _share(Order o, String? supplierId) {
   if (supplierId == null) return (o.items, o.subtotal, o.discount, o.tax, o.total);
@@ -80,11 +96,26 @@ List<List<Object?>> transactionCsv(List<Order> orders, {String? supplierId}) => 
 }
 
 Future<Uint8List> transactionPdf(List<Order> orders, {String? supplierId}) async {
+  orders = _withShare(orders, supplierId);
   final kit = await PdfKit.load();
   final images = await PdfKit.images(orders.expand((o) => o.items.map((i) => i.image)));
   final shares = [for (final o in orders) _share(o, supplierId)];
-  final value = shares.fold<int>(0, (s, x) => s + x.$5);
-  final paid = orders.where((o) => o.paymentStatus == PaymentStatus.paid).length;
+  var received = 0, awaiting = 0, refunded = 0;
+  for (var k = 0; k < orders.length; k++) {
+    final o = orders[k];
+    final total = shares[k].$5;
+    final refund = _refundShare(o, total);
+    switch (o.paymentStatus) {
+      case PaymentStatus.paid:
+        received += total - refund;
+        refunded += refund;
+      case PaymentStatus.refunded:
+        received += total - refund;
+        refunded += refund;
+      case PaymentStatus.unpaid || PaymentStatus.failed:
+        awaiting += total;
+    }
+  }
   final doc = pw.Document(title: 'Transaction records', author: 'Intellar');
   doc.addPage(pw.MultiPage(
     pageTheme: kit.page(),
@@ -96,10 +127,10 @@ Future<Uint8List> transactionPdf(List<Order> orders, {String? supplierId}) async
         meta: [('Records', '${orders.length}'), ('Exported', Formatters.shortDate(DateTime.now()))],
       ),
       kit.stats([
-        (supplierId == null ? 'Total value' : 'Your sales', Formatters.myr(value)),
+        (supplierId == null ? 'Received (net)' : 'Your net sales', Formatters.myr(received)),
         ('Orders', '${orders.length}'),
-        ('Paid', '$paid'),
-        ('Units', '${shares.fold<int>(0, (s, x) => s + x.$1.fold<int>(0, (a, i) => a + i.quantity))}'),
+        ('Awaiting payment', Formatters.myr(awaiting)),
+        ('Refunded', Formatters.myr(refunded)),
       ]),
       for (var k = 0; k < orders.length; k++) ...[
         pw.SizedBox(height: 14),
@@ -135,7 +166,7 @@ pw.Widget _orderBlock(PdfKit kit, Order o, (List<OrderItem>, int, int, int, int)
         ),
         kit.badge(o.paymentStatus.label, color: statusColor),
         pw.SizedBox(width: 6),
-        kit.badge(o.status.name),
+        kit.badge(o.status.label),
         pw.SizedBox(width: 10),
         pw.Text(kit.t(Formatters.myr(total)), style: kit.s(12, bold: true)),
       ]),
@@ -156,7 +187,7 @@ pw.Widget _orderBlock(PdfKit kit, Order o, (List<OrderItem>, int, int, int, int)
           kit.t('Subtotal ${Formatters.myr(sub)}'
               '${disc > 0 ? '   Discount -${Formatters.myr(disc)}' : ''}'
               '   Tax ${Formatters.myr(tax)}'
-              '${o.refundAmount != null ? '   Refunded ${Formatters.myr(o.refundAmount!)}' : ''}'
+              '${_refundShare(o, total) > 0 ? '   Refunded ${Formatters.myr(_refundShare(o, total))}' : ''}'
               '${o.paymentIntentId.isNotEmpty ? '   Ref ${o.paymentIntentId}' : ''}'),
           style: kit.s(7.5, color: PdfKit.muted),
         ),
@@ -177,16 +208,31 @@ List<List<Object?>> transactionRows(Order order) => transactionCsv([order]);
 
 // ── Quotes ──
 
-List<List<Object?>> quoteCsv(List<QuoteRequest> quotes) => [
-      ['Request', 'Submitted', 'Status', 'Contacted', 'Product ID', 'Product', 'Quantity', 'Buyer', 'Email', 'Phone', 'Note'],
+typedef QuoteSeller = ({String name, String phone, String email});
+
+String _quoteStatus(QuoteRequest q, {required bool buyerCopy}) =>
+    q.isContacted ? 'Contacted' : (buyerCopy ? 'Sent' : 'Pending');
+
+List<List<Object?>> quoteCsv(List<QuoteRequest> quotes, {QuoteSeller? Function(QuoteRequest)? sellerOf}) => [
+      [
+        'Request', 'Submitted', 'Status', 'Contacted', 'Product ID', 'Product', 'Quantity',
+        if (sellerOf != null) ...['Seller', 'Seller phone', 'Seller email'],
+        'Buyer', 'Email', 'Phone', 'Note',
+      ],
       for (final q in quotes)
-        [q.id, _date(q.createdAt), q.status, _date(q.contactedAt), q.productId, q.productName, q.quantity,
-          q.customerName, q.customerEmail, q.customerPhone, q.note],
+        [
+          q.id, _date(q.createdAt), _quoteStatus(q, buyerCopy: sellerOf != null), _date(q.contactedAt),
+          q.productId, q.productName, q.quantity,
+          if (sellerOf != null)
+            for (final s in [sellerOf(q)]) ...[s?.name ?? '', s?.phone ?? '', s?.email ?? ''],
+          q.customerName, q.customerEmail, q.customerPhone, q.note,
+        ],
     ];
 
 List<List<Object?>> quoteRows(QuoteRequest q) => quoteCsv([q]);
 
-Future<Uint8List> quotePdf(List<QuoteRequest> quotes) async {
+Future<Uint8List> quotePdf(List<QuoteRequest> quotes, {QuoteSeller? Function(QuoteRequest)? sellerOf}) async {
+  final buyerCopy = sellerOf != null;
   final kit = await PdfKit.load();
   final images = await PdfKit.images(quotes.map((q) => q.productImage ?? ''));
   final contacted = quotes.where((q) => q.isContacted).length;
@@ -197,18 +243,20 @@ Future<Uint8List> quotePdf(List<QuoteRequest> quotes) async {
     build: (_) => [
       kit.header(
         title: quotes.length == 1 ? 'Quote Request' : 'Quote Requests',
-        subtitle: 'Bulk pricing requests between buyers and sellers',
+        subtitle: buyerCopy
+            ? 'Your bulk pricing requests and the sellers who will contact you'
+            : 'Bulk pricing requests from buyers',
         meta: [('Records', '${quotes.length}'), ('Exported', Formatters.shortDate(DateTime.now()))],
       ),
       kit.stats([
         ('Requests', '${quotes.length}'),
         ('Units asked', '${quotes.fold<int>(0, (s, q) => s + q.quantity)}'),
         ('Contacted', '$contacted'),
-        ('Waiting', '${quotes.length - contacted}'),
+        (buyerCopy ? 'Awaiting reply' : 'Pending', '${quotes.length - contacted}'),
       ]),
       kit.section('Requests'),
       kit.table(
-        headers: ['Product', 'Qty', 'Buyer', 'Status', 'Submitted'],
+        headers: ['Product', 'Qty', buyerCopy ? 'Seller' : 'Buyer', 'Status', 'Submitted'],
         flex: [5, 1, 4, 2, 3],
         right: {1},
         images: [for (final q in quotes) images[q.productImage ?? '']],
@@ -221,12 +269,17 @@ Future<Uint8List> quotePdf(List<QuoteRequest> quotes) async {
                   pw.Text(kit.t('"${q.note.trim()}"'), style: kit.s(7.5, color: PdfKit.muted)),
               ]),
               '${q.quantity}',
-              pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
-                pw.Text(kit.t(q.customerName), style: kit.s(8.5, bold: true)),
-                pw.Text(kit.t(q.customerEmail), style: kit.s(7.5, color: PdfKit.muted)),
-                pw.Text(kit.t(q.customerPhone), style: kit.s(7.5, color: PdfKit.muted)),
-              ]),
-              kit.badge(q.isContacted ? 'Contacted' : 'Waiting',
+              for (final (name, email, phone) in [
+                buyerCopy
+                    ? (sellerOf(q)?.name ?? 'Seller', sellerOf(q)?.email ?? '', sellerOf(q)?.phone ?? '')
+                    : (q.customerName, q.customerEmail, q.customerPhone)
+              ])
+                pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+                  pw.Text(kit.t(name), style: kit.s(8.5, bold: true)),
+                  if (email.isNotEmpty) pw.Text(kit.t(email), style: kit.s(7.5, color: PdfKit.muted)),
+                  if (phone.isNotEmpty) pw.Text(kit.t(phone), style: kit.s(7.5, color: PdfKit.muted)),
+                ]),
+              kit.badge(_quoteStatus(q, buyerCopy: buyerCopy),
                   color: q.isContacted ? PdfKit.accent : PdfKit.muted),
               Formatters.shortDate(q.createdAt),
             ],
@@ -237,13 +290,17 @@ Future<Uint8List> quotePdf(List<QuoteRequest> quotes) async {
   return doc.save();
 }
 
-final quoteSpec = ExportSpec<QuoteRequest>(
-  title: 'quotes',
-  fileName: 'Quote_requests',
-  label: (q) => '${q.productName}  |  x${q.quantity}  |  ${Formatters.shortDate(q.createdAt)}',
-  csv: quoteCsv,
-  pdf: quotePdf,
-);
+final quoteSpec = buyerQuoteSpec(null);
+
+// [sellerOf] set = the buyer's copy (seller contact shown); null = the
+// seller's copy (buyer contact shown).
+ExportSpec<QuoteRequest> buyerQuoteSpec(QuoteSeller? Function(QuoteRequest)? sellerOf) => ExportSpec<QuoteRequest>(
+      title: 'quotes',
+      fileName: 'Quote_requests',
+      label: (q) => '${q.productName}  |  x${q.quantity}  |  ${Formatters.shortDate(q.createdAt)}',
+      csv: (l) => quoteCsv(l, sellerOf: sellerOf),
+      pdf: (l) => quotePdf(l, sellerOf: sellerOf),
+    );
 
 // ── Product catalogue ──
 
@@ -253,11 +310,13 @@ List<List<Object?>> productCsv(List<Product> products) => [
         'Seller', 'Listed', 'Image', 'Description'],
       for (final p in products)
         [p.id, p.name, p.category, p.designStyle, _rm(p.price), p.originalPrice == null ? '' : _rm(p.originalPrice!),
-          p.stock, p.isActive ? 'Active' : 'Hidden', p.dimensions?.widthM ?? '', p.dimensions?.heightM ?? '',
+          p.stock, _listingStatus(p), p.dimensions?.widthM ?? '', p.dimensions?.heightM ?? '',
           p.dimensions?.depthM ?? '', p.rating.toStringAsFixed(1), p.ratingCount, p.soldCount, p.viewCount,
           p.isEcoFriendly ? 'Yes' : 'No', p.ar3d?.isReady == true ? 'Ready' : 'No', p.supplier.name,
           _date(p.createdAt), p.image, p.description],
     ];
+
+String _listingStatus(Product p) => !p.isActive ? 'Hidden' : (p.stock <= 0 ? 'Out of stock' : 'Active');
 
 Future<Uint8List> productPdf(List<Product> products) async {
   final kit = await PdfKit.load();
@@ -303,7 +362,8 @@ Future<Uint8List> productPdf(List<Product> products) async {
                   : '-',
               '${p.soldCount}',
               p.ratingCount == 0 ? 'New' : '${p.rating.toStringAsFixed(1)} (${p.ratingCount})',
-              kit.badge(p.isActive ? 'Active' : 'Hidden', color: p.isActive ? PdfKit.accent : PdfKit.muted),
+              kit.badge(_listingStatus(p),
+                  color: !p.isActive ? PdfKit.muted : (p.stock <= 0 ? PdfKit.danger : PdfKit.accent)),
             ],
         ],
       ),
@@ -340,83 +400,7 @@ List<List<Object?>> planRows(RoomDesign d) => [
       for (final f in d.furniture) [f.name, f.x, f.y, f.width, f.height, f.rotation],
     ];
 
-pw.Widget _drawing(RoomDesign d, PdfKit kit) {
-  final svg = StringBuffer(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 ${d.widthCm + 20} ${d.heightCm + 20}">');
-  String points(List<Offset> chain) => chain.map((p) => '${p.dx},${p.dy}').join(' ');
-  svg.write('<polygon points="${points(_outline(d))}" fill="#F8F9FA" stroke="#1A1A2E" stroke-width="5"/>');
-  for (final chain in d.interiorWalls) {
-    svg.write('<polyline points="${points(chain)}" fill="none" stroke="#1A1A2E" stroke-width="4"/>');
-  }
-  for (final (i, f) in d.furniture.indexed) {
-    final w = footprintW(f), h = footprintH(f);
-    svg.write('<rect x="${f.x}" y="${f.y}" width="$w" height="$h" rx="4" fill="#E8F3EA" stroke="#2E7D32" stroke-width="2"/>');
-    svg.write('<text x="${f.x + w / 2}" y="${f.y + h / 2 + 7}" font-size="20" text-anchor="middle" fill="#1A1A2E">${i + 1}</text>');
-  }
-  svg.write('</svg>');
-  final ratio = d.heightCm / d.widthCm;
-  const maxW = 460.0, maxH = 280.0;
-  final w = ratio * maxW > maxH ? maxH / ratio : maxW;
-  return pw.Container(
-    padding: const pw.EdgeInsets.all(12),
-    decoration: pw.BoxDecoration(border: pw.Border.all(color: PdfKit.line), borderRadius: pw.BorderRadius.circular(8)),
-    child: pw.Column(children: [
-      pw.Center(child: pw.SvgImage(svg: svg.toString(), width: w, height: w * ratio)),
-      pw.SizedBox(height: 6),
-      pw.Text(kit.t('${d.widthCm.round()} cm wide  x  ${d.heightCm.round()} cm deep  |  numbers match the furniture list'),
-          style: kit.s(7.5, color: PdfKit.muted)),
-    ]),
-  );
-}
-
-Future<Uint8List> planPdf(RoomDesign d) async {
-  final kit = await PdfKit.load();
-  final area = d.widthCm * d.heightCm / 10000;
-  final doc = pw.Document(title: 'Floor plan ${d.name}', author: 'Intellar');
-  doc.addPage(pw.MultiPage(
-    pageTheme: kit.page(),
-    footer: (c) => kit.footer(c, 'Floor plan  |  ${d.name}'),
-    build: (_) => [
-      kit.header(
-        title: d.name.trim().isEmpty ? 'Floor Plan' : d.name,
-        subtitle: 'Floor plan  |  ${d.roomType.split('_').map((w) => w.isEmpty ? w : w[0].toUpperCase() + w.substring(1)).join(' ')}',
-        meta: [('Updated', Formatters.shortDate(d.updatedAt)), ('Items', '${d.furniture.length}')],
-      ),
-      kit.stats([
-        ('Room size', '${d.widthCm.round()} x ${d.heightCm.round()} cm'),
-        ('Floor area', '${area.toStringAsFixed(1)} m2'),
-        ('Furniture', '${d.furniture.length}'),
-        ('Walls', '${_outline(d).length + d.interiorWalls.length}'),
-      ]),
-      kit.section('Layout'),
-      _drawing(d, kit),
-      if (d.furniture.isNotEmpty) ...[
-        kit.section('Furniture'),
-        kit.table(
-          headers: ['#', 'Item', 'Position (x, y)', 'Size (W x D)', 'Rotation'],
-          flex: [1, 6, 4, 4, 2],
-          right: {4},
-          rows: [
-            for (final (i, f) in d.furniture.indexed)
-              ['${i + 1}', f.name, '${f.x.round()}, ${f.y.round()} cm', '${f.width.round()} x ${f.height.round()} cm', '${f.rotation.round()} deg'],
-          ],
-        ),
-      ],
-      kit.section('Wall corners'),
-      kit.table(
-        headers: ['Wall', 'Corner', 'X (cm)', 'Y (cm)'],
-        flex: [3, 2, 2, 2],
-        right: {2, 3},
-        rows: [
-          for (final (i, chain) in [_outline(d), ...d.interiorWalls].indexed)
-            for (final (j, p) in chain.indexed)
-              [i == 0 ? 'Outline' : 'Partition $i', '${j + 1}', p.dx.round(), p.dy.round()],
-        ],
-      ),
-    ],
-  ));
-  return doc.save();
-}
+Future<Uint8List> planPdf(RoomDesign d) => floorPlanPdf(d);
 
 Future<Uint8List> recordBytes(String title, String format, List<List<Object?>> rows, {RoomDesign? design}) async {
   if (format == 'csv') return Uint8List.fromList(utf8.encode('﻿${encodeCsv(rows)}'));
@@ -489,12 +473,25 @@ Future<void> exportOne<T>(BuildContext context, ExportSpec<T> spec, T record, {S
   await saveExport(context, name ?? spec.fileName, f, () => spec.bytes([record], f));
 }
 
+Future<void> exportPlanCsv(BuildContext context, RoomDesign design) =>
+    saveExport(context, 'Floor_plan_${design.name}', ExportFormat.csv,
+        () async => Uint8List.fromList(utf8.encode('﻿${encodeCsv(planRows(design))}')));
+
+// Saved Designs: CSV saves directly; PDF opens the design in the 3D planner
+// for a moment so the PDF can carry real 3D pictures of it.
 Future<void> exportPlan(BuildContext context, RoomDesign design) async {
   final f = await pickExportFormat(context, what: 'floor plan');
   if (f == null || !context.mounted) return;
-  await saveExport(context, 'Floor_plan_${design.name}', f, () async => f == ExportFormat.csv
-      ? Uint8List.fromList(utf8.encode('﻿${encodeCsv(planRows(design))}'))
-      : planPdf(design));
+  if (f == ExportFormat.csv) {
+    await exportPlanCsv(context, design);
+  } else {
+    await GoRouter.of(context).push('/design-editor', extra: PlanExportRequest(design));
+  }
+}
+
+class PlanExportRequest {
+  const PlanExportRequest(this.design);
+  final RoomDesign design;
 }
 
 class ExportButton extends StatelessWidget {
@@ -576,7 +573,8 @@ class RecordSelectionButton<T> extends StatelessWidget {
       );
 }
 
-Widget exportQuotes(List<QuoteRequest> quotes) => RecordSelectionButton<QuoteRequest>(spec: quoteSpec, records: quotes);
+Widget exportQuotes(List<QuoteRequest> quotes, {QuoteSeller? Function(QuoteRequest)? sellerOf}) =>
+    RecordSelectionButton<QuoteRequest>(spec: buyerQuoteSpec(sellerOf), records: quotes);
 
 Widget exportTransactions(List<Order> orders, {String? supplierId}) =>
     RecordSelectionButton<Order>(spec: transactionSpec(supplierId: supplierId), records: orders);

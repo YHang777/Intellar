@@ -179,6 +179,16 @@ class Scene3DController {
     );
   }
 
+  Future<Uint8List?> snapshot() async {
+    final ch = _ch;
+    if (ch == null) return null;
+    try {
+      return await ch.invokeMethod<Uint8List>('snapshot');
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _invoke(String method, Object? args) async {
     final ch = _ch;
     if (ch == null) return;

@@ -2,6 +2,7 @@ import '../../../../../shared/widgets/guest_gate.dart';
 import '../../../../../core/utils/input_formatters.dart';
 import '../lighting_picker.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -16,6 +17,9 @@ import '../../../../../core/utils/formatters.dart';
 import '../../../../../models/product.dart';
 import '../../../../../models/room_design.dart';
 import '../../../../../services/material_scan_service.dart';
+import '../../../../../services/invoice/floor_plan_pdf.dart';
+import '../../../../../services/invoice/record_export.dart';
+import '../../../marketplace/presentation/providers/marketplace_providers.dart';
 import '../../../../../shared/widgets/app_feedback.dart';
 import '../../../../../shared/widgets/catalog_picker_sheet.dart';
 import '../../../../../shared/widgets/filter_chip_bar.dart';
@@ -55,9 +59,13 @@ class RoomScannerScreen extends ConsumerStatefulWidget {
     super.key,
     this.existingDesign,
     this.materialScanService,
+    this.exportPdfOnOpen = false,
   });
   final RoomDesign? existingDesign;
   final MaterialScanService? materialScanService;
+  // Opened from Saved Designs just to export: capture the 3D views, save
+  // the PDF, then close again.
+  final bool exportPdfOnOpen;
 
   @override
   ConsumerState<RoomScannerScreen> createState() => _RoomScannerScreenState();
@@ -340,6 +348,7 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
         roomW: _roomW, roomH: _roomH, walls: _walls, interiorWalls: _interior);
     _rig = OrbitRig.frameRoom(roomWCm: _roomW, roomHCm: _roomH);
     _reframeRig();
+    _savedFingerprint = _fingerprint();
 
     // Syncs issued before the platform view exists are dropped — re-push the
     // whole scene the moment it binds.
@@ -347,6 +356,10 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
       _syncShell();
       _syncFurnitureNow();
       _pushCamera();
+      if (widget.exportPdfOnOpen && !_autoExportStarted) {
+        _autoExportStarted = true;
+        Future.delayed(const Duration(milliseconds: 700), _autoExport);
+      }
     };
 
     ref.listenManual(
@@ -1436,6 +1449,136 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
 
   Future<void> _shareLink() => shareDesignLink(context, ref, _snapshotDesign());
 
+  bool _autoExportStarted = false;
+  bool _capturing = false;
+
+  int? _priceOf(FurniturePlacement f) {
+    final id = f.productId;
+    if (id == null || id.isEmpty) return null;
+    for (final p in ref.read(marketplaceProductsProvider).valueOrNull ?? const <Product>[]) {
+      if (p.id == id) return p.price;
+    }
+    return null;
+  }
+
+  // Front/corner/side/top pictures straight from the 3D view; the user's
+  // camera is put back afterwards.
+  Future<List<PlanView>> _captureViews() async {
+    if (!_bridge.controller.isBound) return const [];
+    final saved = (_rig.azimuthRad, _rig.polarRad, _rig.distanceM, _rig.targetXm, _rig.targetZm);
+    setState(() {
+      _capturing = true;
+      _selectedIdx = -1;
+    });
+    final shots = <PlanView>[];
+    try {
+      await _bridge.settled;
+      for (final (label, az, polar) in [
+        ('Corner view', -pi / 4, 0.95),
+        ('Front view', pi / 2, 0.9),
+        ('Side view', 0.0, 0.9),
+        ('Top view', pi / 2, 0.06),
+      ]) {
+        if (!mounted) break;
+        _reframeRig();
+        _rig
+          ..azimuthRad = az
+          ..polarRad = polar;
+        _pushCamera();
+        await Future.delayed(const Duration(milliseconds: 350));
+        await _bridge.settled;
+        await Future.delayed(const Duration(milliseconds: 450));
+        final bytes = await _bridge.controller.snapshot();
+        if (bytes != null && bytes.isNotEmpty) shots.add((label: label, bytes: bytes));
+      }
+    } finally {
+      _rig
+        ..azimuthRad = saved.$1
+        ..polarRad = saved.$2
+        ..distanceM = saved.$3
+        ..targetXm = saved.$4
+        ..targetZm = saved.$5;
+      if (mounted) {
+        _pushCamera();
+        setState(() => _capturing = false);
+      }
+    }
+    return shots;
+  }
+
+  Future<void> _exportPlanPdf() async {
+    final views = await _captureViews();
+    if (!mounted) return;
+    await saveExport(context, 'Floor_plan_${_designName ?? 'design'}', ExportFormat.pdf,
+        () => floorPlanPdf(
+            _hasUnsavedChanges || widget.existingDesign == null
+                ? _snapshotDesign()
+                : _snapshotDesign().copyWith(updatedAt: widget.existingDesign!.updatedAt),
+            views: views,
+            priceOf: _priceOf));
+  }
+
+  Future<void> _exportPlanMenu() async {
+    final f = await pickExportFormat(context, what: 'floor plan');
+    if (f == null || !mounted) return;
+    if (f == ExportFormat.csv) {
+      await exportPlanCsv(context, _snapshotDesign());
+    } else {
+      await _exportPlanPdf();
+    }
+  }
+
+  Future<void> _autoExport() async {
+    if (!mounted) return;
+    await _exportPlanPdf();
+    if (mounted && Navigator.of(context).canPop()) Navigator.of(context).pop();
+  }
+
+  String? _savedFingerprint;
+
+  String _fingerprint() {
+    final m = _snapshotDesign().toJson()
+      ..remove('id')
+      ..remove('name')
+      ..remove('createdAt')
+      ..remove('updatedAt')
+      ..remove('userId')
+      ..remove('detectedItems');
+    return jsonEncode(m);
+  }
+
+  bool get _hasUnsavedChanges =>
+      _stage == _Stage.plan && _fingerprint() != _savedFingerprint;
+
+  Future<void> _confirmLeave() async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Save your changes?'),
+        content: const Text('You changed this design. Leaving now will lose those changes.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, 'discard'),
+              child: const Text('Discard')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Keep editing')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, 'save'),
+            style: ElevatedButton.styleFrom(minimumSize: Size.zero),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'discard') {
+      _savedFingerprint = _fingerprint();
+      Navigator.of(context).pop();
+    } else if (choice == 'save') {
+      await _saveDesign();
+    }
+  }
+
   Future<void> _saveDesign() async {
     if (!await requireAccount(context, ref, 'save your designs')) return;
     if (!mounted) return;
@@ -1513,6 +1656,7 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
       _designId = designId;
       _designName = name;
       _designCreatedAt = design.createdAt;
+      _savedFingerprint = _fingerprint();
     } catch (e) {
       if (mounted) {
         showAppSnackbar(
@@ -1594,6 +1738,8 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
         _rebuildSceneWhenSettled();
       case 'share':
         await _shareLink();
+      case 'export':
+        await _exportPlanMenu();
     }
   }
 
@@ -1630,10 +1776,17 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
       child: PopScope(
-        // Back while scanning closes the scanner, not the planner/tab.
-        canPop: _stage == _Stage.plan,
+        // Back while scanning closes the scanner, not the planner/tab; a
+        // pushed editor with unsaved edits asks before throwing them away.
+        canPop: _stage == _Stage.plan &&
+            !(Navigator.of(context).canPop() && _hasUnsavedChanges),
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && _stage != _Stage.plan && !_scanReading) _closeScanner();
+          if (didPop) return;
+          if (_stage != _Stage.plan) {
+            if (!_scanReading) _closeScanner();
+          } else {
+            _confirmLeave();
+          }
         },
         child: Scaffold(
         backgroundColor: bgColor,
@@ -1648,7 +1801,7 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
                   children: [
                     if (Navigator.of(context).canPop()) ...[
                       FloatingBackButton(
-                        onTap: () => Navigator.of(context).pop(),
+                        onTap: () => Navigator.of(context).maybePop(),
                       ),
                       const SizedBox(width: 8),
                     ] else
@@ -1737,6 +1890,16 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
                               leading: Icon(Icons.share_outlined),
                               title: Text('Share link'),
                               subtitle: Text('Anyone can view it in 3D'),
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                          ),
+                          PopupMenuItem(
+                            value: 'export',
+                            child: ListTile(
+                              key: Key('planner-export'),
+                              leading: Icon(Icons.download_outlined),
+                              title: Text('Export floor plan'),
+                              subtitle: Text('PDF with 3D views, or CSV'),
                               contentPadding: EdgeInsets.zero,
                             ),
                           ),
@@ -2257,6 +2420,34 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
                           depthCm: _roomH,
                           onApply: (w, h, _) => _applyRoomSize(w, h),
                           onClose: () => setState(() => _sizeBarOpen = false),
+                        ),
+                      ),
+                    // The 3D surface is captured directly, so this banner
+                    // never shows up in the pictures.
+                    if (_capturing)
+                      Positioned.fill(
+                        child: AbsorbPointer(
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: Container(
+                              key: const ValueKey('planner-capturing'),
+                              margin: const EdgeInsets.only(bottom: 16),
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: AppColors.textPrimary.withValues(alpha: 0.85),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                                SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+                                SizedBox(width: 10),
+                                Text('Taking 3D pictures for your PDF…',
+                                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                              ]),
+                            ),
+                          ),
                         ),
                       ),
                   ],

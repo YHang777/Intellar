@@ -213,6 +213,16 @@ class _QuotesTab extends ConsumerWidget {
         onAction: () => ref.invalidate(customerQuoteRequestsProvider),
       ),
       data: (quotes) {
+        final products = ref.watch(marketplaceProductsProvider).valueOrNull ?? const [];
+        QuoteSeller? sellerOf(QuoteRequest q) {
+          for (final p in products) {
+            if (p.id != q.productId) continue;
+            final s = p.supplier;
+            if (s.name.trim().isEmpty || s.name == 'Unknown Supplier') return null;
+            return (name: s.name, phone: s.phone, email: s.email);
+          }
+          return null;
+        }
         if (quotes.isEmpty) {
           return const EmptyState(
             icon: Icons.request_quote_outlined,
@@ -229,7 +239,9 @@ class _QuotesTab extends ConsumerWidget {
             itemCount: quotes.length + 1,
             separatorBuilder: (_, __) => const SizedBox(height: 12),
             itemBuilder: (context, index) =>
-                index == 0 ? exportQuotes(quotes) : _QuoteRequestCard(request: quotes[index - 1]),
+                index == 0
+                    ? exportQuotes(quotes, sellerOf: sellerOf)
+                    : _QuoteRequestCard(request: quotes[index - 1]),
           ),
         );
       },
@@ -247,12 +259,16 @@ class _QuoteRequestCard extends ConsumerWidget {
     final contacted = request.isContacted;
     final note = request.note.trim();
     String seller = 'the seller';
+    String sellerPhone = '';
+    String sellerEmail = '';
     String? image = request.productImage;
     for (final p in ref.watch(marketplaceProductsProvider).valueOrNull ?? const []) {
       if (p.id == request.productId) {
         if (p.supplier.name.trim().isNotEmpty &&
             p.supplier.name != 'Unknown Supplier') {
           seller = p.supplier.name;
+          sellerPhone = p.supplier.phone;
+          sellerEmail = p.supplier.email;
         }
         if ((image == null || image.isEmpty) && p.images.isNotEmpty) {
           image = p.images.first;
@@ -345,7 +361,13 @@ class _QuoteRequestCard extends ConsumerWidget {
                     : (contactVia.isEmpty ? null : 'They will reach you at $contactVia'),
               ),
               ExportButton(
-                onPressed: () => exportOne(context, quoteSpec, request, name: 'Quote_request'),
+                onPressed: () => exportOne(
+                    context,
+                    buyerQuoteSpec((_) => seller == 'the seller'
+                        ? null
+                        : (name: seller, phone: sellerPhone, email: sellerEmail)),
+                    request,
+                    name: 'Quote_request'),
               ),
               if (note.isNotEmpty) ...[
                 const SizedBox(height: 6),

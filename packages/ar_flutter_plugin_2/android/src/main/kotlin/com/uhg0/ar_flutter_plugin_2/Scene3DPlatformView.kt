@@ -1,6 +1,10 @@
 package com.uhg0.ar_flutter_plugin_2
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import android.net.Uri
 import android.view.View
 import androidx.lifecycle.Lifecycle
@@ -142,10 +146,38 @@ class Scene3DPlatformView(
                 "setLighting" -> handleSetLighting(call, result)
                 "hitTest" -> handleHitTest(call, result)
                 "worldToScreen" -> handleWorldToScreen(call, result)
+                "snapshot" -> handleSnapshot(result)
                 else -> result.notImplemented()
             }
         } catch (e: Throwable) {
             result.error("SCENE3D_ERROR", e.message ?: e.javaClass.simpleName, null)
+        }
+    }
+
+    // JPEG of exactly what the view shows — used for the design PDF's 3D
+    // pages. Null when the surface is not ready yet.
+    private fun handleSnapshot(result: MethodChannel.Result) {
+        val w = sceneView.width
+        val h = sceneView.height
+        if (w <= 0 || h <= 0 || disposed) {
+            result.success(null)
+            return
+        }
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(sceneView, bitmap, { code ->
+                if (code == PixelCopy.SUCCESS) {
+                    val out = java.io.ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    result.success(out.toByteArray())
+                } else {
+                    result.success(null)
+                }
+                bitmap.recycle()
+            }, Handler(Looper.getMainLooper()))
+        } catch (e: Throwable) {
+            bitmap.recycle()
+            result.success(null)
         }
     }
 

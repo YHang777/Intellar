@@ -23,7 +23,16 @@ export async function downloadPdfTable(
 }
 
 const date = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('en-MY') : '-');
-const method = (m: string) => (m === 'fpx' ? 'FPX' : m === 'card' ? 'Card' : m === 'card_fpx' ? 'Card / FPX' : m || '-');
+const method = (m: string) =>
+  m === 'fpx' ? 'FPX Online Banking' : m === 'card' ? 'Credit / Debit Card' : m === 'card_fpx' ? 'Card / FPX' : m === 'ewallet' ? 'E-Wallet' : m || '-';
+const ORDER_STATUS: Record<string, string> = {
+  pending: 'Pending', confirmed: 'Confirmed', waitingCollection: 'Waiting for collection', collected: 'Collected', cancelled: 'Cancelled',
+};
+const PAYMENT_STATUS: Record<string, string> = { unpaid: 'Awaiting payment', paid: 'Paid', failed: 'Payment failed', refunded: 'Refunded' };
+const orderStatus = (s: string) => ORDER_STATUS[s] ?? s;
+const paymentStatus = (s: string) => PAYMENT_STATUS[s] ?? s;
+const refundOf = (o: AdminOrderDetail) =>
+  Math.min(o.total, Math.max(0, o.refundAmount ?? (o.paymentStatus === 'refunded' ? o.total : 0)));
 
 // ── Orders / transactions ──
 
@@ -32,10 +41,10 @@ export function transactionCsv(orders: AdminOrderDetail[]) {
     'Product ID', 'Product', 'Qty', 'Unit price (RM)', 'Line total (RM)', 'Order subtotal (RM)', 'Discount (RM)', 'Tax (RM)',
     'Order total (RM)', 'Commission (RM)', 'Refund (RM)'];
   const rows: Cell[][] = orders.flatMap((o) =>
-    o.items.map((i) => [o.orderNumber || o.orderId, date(o.createdAt), o.status, o.paymentStatus, date(o.paidAt), method(o.paymentMethod),
+    o.items.map((i) => [o.orderNumber || o.orderId, date(o.createdAt), orderStatus(o.status), paymentStatus(o.paymentStatus), date(o.paidAt), method(o.paymentMethod),
       o.paymentIntentId, o.customerName, o.customerEmail, o.customerPhone, i.productId, i.name, i.quantity, i.unitPrice.toFixed(2),
       (i.unitPrice * i.quantity).toFixed(2), o.subtotal.toFixed(2), o.discount.toFixed(2), o.tax.toFixed(2), o.total.toFixed(2),
-      o.platformFee?.toFixed(2) ?? '', o.refundAmount?.toFixed(2) ?? ''])
+      o.platformFee?.toFixed(2) ?? '', refundOf(o) ? refundOf(o).toFixed(2) : ''])
   );
   return { header, rows };
 }
@@ -51,17 +60,18 @@ export async function transactionPdf(orders: AdminOrderDetail[], title: string) 
   const images = await itemImages(orders);
   const sum = (f: (o: AdminOrderDetail) => number) => orders.reduce((a, o) => a + Math.round(f(o) * 100), 0) / 100;
   pdf.header(title, 'Orders, payments and commission', [['Records', String(orders.length)], ['Exported', stamp()]]);
+  const settled = (o: AdminOrderDetail) => o.paymentStatus === 'paid' || o.paymentStatus === 'refunded';
   pdf.stats([
-    ['Total value', myr(sum((o) => o.total))],
-    ['Orders', String(orders.length)],
-    ['Tax (SST)', myr(sum((o) => o.tax))],
-    ['Commission', myr(sum((o) => o.platformFee ?? 0))],
+    ['Received (net)', myr(sum((o) => (settled(o) ? o.total - refundOf(o) : 0)))],
+    ['Awaiting payment', myr(sum((o) => (settled(o) ? 0 : o.total)))],
+    ['Refunded', myr(sum(refundOf))],
+    ['Commission earned', myr(sum((o) => (o.paymentStatus === 'paid' && !refundOf(o) ? o.platformFee ?? 0 : 0)))],
   ]);
   for (const o of orders) {
     pdf.ensure(110);
     pdf.section(`${o.orderNumber || o.orderId}   ${myr(o.total)}`);
     pdf.font(8, false, [107, 114, 128]);
-    pdf.doc.text(pdf.t(`${date(o.createdAt)}  |  ${o.customerName || '-'} (${o.customerEmail || o.customerId})  |  ${o.status}  |  payment ${o.paymentStatus}  |  ${method(o.paymentMethod)}`), pdf.M, pdf.y);
+    pdf.doc.text(pdf.t(`${date(o.createdAt)}  |  ${o.customerName || '-'} (${o.customerEmail || o.customerId})  |  ${orderStatus(o.status)}  |  ${paymentStatus(o.paymentStatus)}  |  ${method(o.paymentMethod)}`), pdf.M, pdf.y);
     pdf.y += 10;
     pdf.table({
       headers: ['Product', 'Qty', 'Unit price', 'Amount'],
@@ -71,7 +81,7 @@ export async function transactionPdf(orders: AdminOrderDetail[], title: string) 
       rows: o.items.map((i) => [i.name, i.quantity, myr(i.unitPrice), myr(i.unitPrice * i.quantity)]),
     });
     pdf.font(7.5, false, [107, 114, 128]);
-    pdf.doc.text(pdf.t(`Subtotal ${myr(o.subtotal)}${o.discount ? `   Discount -${myr(o.discount)}` : ''}   Tax ${myr(o.tax)}${o.platformFee != null ? `   Commission ${myr(o.platformFee)}` : ''}${o.refundAmount ? `   Refunded ${myr(o.refundAmount)}` : ''}${o.paymentIntentId ? `   Ref ${o.paymentIntentId}` : ''}`), pdf.W - pdf.M, pdf.y, { align: 'right' });
+    pdf.doc.text(pdf.t(`Subtotal ${myr(o.subtotal)}${o.discount ? `   Discount -${myr(o.discount)}` : ''}   Tax ${myr(o.tax)}${o.platformFee != null ? `   Commission ${myr(o.platformFee)}` : ''}${refundOf(o) ? `   Refunded ${myr(refundOf(o))}` : ''}${o.paymentIntentId ? `   Ref ${o.paymentIntentId}` : ''}`), pdf.W - pdf.M, pdf.y, { align: 'right' });
     pdf.y += 14;
   }
   pdf.finish(`${title}  |  Intellar admin`).save(`transactions-${stamp()}.pdf`);
@@ -81,14 +91,14 @@ export async function invoicePdf(order: AdminOrderDetail): Promise<Blob> {
   const pdf = await Pdf.create();
   const images = await itemImages([order]);
   const paid = order.paymentStatus === 'paid';
-  pdf.header('Order Invoice', paid && order.paidAt ? `Paid on ${date(order.paidAt)}` : `Payment ${order.paymentStatus}`, [
+  pdf.header('Order Invoice', paid && order.paidAt ? `Paid on ${date(order.paidAt)}` : paymentStatus(order.paymentStatus), [
     ['Invoice', `INV-${order.orderNumber || order.orderId}`],
     ['Placed', date(order.createdAt).split(',')[0]],
   ]);
   pdf.cards([
     ['Received by', ['Intellar Marketplace', 'Collected on behalf of the sellers']],
     ['Billed to', [order.customerName || '-', order.customerPhone, order.customerEmail]],
-    ['Payment', [method(order.paymentMethod), order.paymentIntentId ? `Ref ${order.paymentIntentId}` : '', `Status: ${order.status}`]],
+    ['Payment', [method(order.paymentMethod), order.paymentIntentId ? `Ref ${order.paymentIntentId}` : '', `Status: ${orderStatus(order.status)}`]],
   ]);
   pdf.section('Items');
   pdf.table({

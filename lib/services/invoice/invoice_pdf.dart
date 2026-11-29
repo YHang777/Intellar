@@ -48,7 +48,7 @@ List<pw.Widget> _body(PdfKit kit, OrderInvoice inv, Map<String, pw.ImageProvider
       ('Billed to', [inv.customerName, inv.customerPhone, inv.customerEmail]),
       ('Payment', [
         paid ? 'Paid' : 'Unpaid',
-        if (inv.paymentMethod.trim().isNotEmpty) 'Method: ${inv.paymentMethod.trim()}',
+        if (inv.paymentMethod.trim().isNotEmpty) 'Method: ${paymentMethodLabelOf(inv.paymentMethod)}',
         'Ordered ${Formatters.shortDate(inv.orderCreatedAt)}',
         if (inv.paymentIntentId.isNotEmpty) 'Ref ${inv.paymentIntentId}',
       ]),

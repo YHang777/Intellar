@@ -106,12 +106,14 @@ function orderDocuments(docs: VerificationDocument[]): VerificationDocument[] {
 }
 
 const FILTER_CHIPS: { value: ApplicationFilter; label: string }[] = [
+  { value: 'all', label: 'All' },
   { value: 'pending', label: 'Pending' },
   { value: 'approved', label: 'Approved' },
   { value: 'reupload', label: 'Re-upload asked' },
   { value: 'rejected', label: 'Rejected' },
-  { value: 'all', label: 'All' },
 ];
+
+const STATUS_RANK: Record<string, number> = { pending: 0, reupload: 1, rejected: 2, approved: 3 };
 
 /* ── Document previews ──────────────────────────────────────────────────── */
 interface PreviewState {
@@ -139,7 +141,7 @@ export function VerificationPage({ query = '' }: Props) {
   const { push } = useToast();
 
   /* ── Queue ── */
-  const [filter, setFilter] = useState<ApplicationFilter>('pending');
+  const [filter, setFilter] = useState<ApplicationFilter>('all');
   const [rows, setRows] = useState<VerificationApplicationSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -435,7 +437,9 @@ export function VerificationPage({ query = '' }: Props) {
   );
 
   const sortedRows = useMemo(() => {
-    if (!sort) return filteredRows;
+    if (!sort) {
+      return [...filteredRows].sort((a, b) => (STATUS_RANK[a.status] ?? 9) - (STATUS_RANK[b.status] ?? 9));
+    }
     const col = columns.find((c) => c.key === sort.key);
     if (!col?.sortValue) return filteredRows;
     const get = col.sortValue;
@@ -461,7 +465,9 @@ export function VerificationPage({ query = '' }: Props) {
     ? 'No matches.'
     : filter === 'pending'
       ? 'Queue is clear.'
-      : `No ${filter} applications.`;
+      : filter === 'all'
+        ? 'No seller has applied yet.'
+        : `No ${filter} applications.`;
 
   const orderedDocs = detail ? orderDocuments(detail.documents) : [];
 

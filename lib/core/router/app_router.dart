@@ -1,4 +1,5 @@
 import '../../features/supplier/presentation/providers/supplier_providers.dart';
+import '../../services/invoice/record_export.dart' show PlanExportRequest;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -286,7 +287,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/design-editor',
         name: RouteNames.homeownerDesignEditor,
         pageBuilder: (_, state) => _buildPage(
-          RoomScannerScreen(existingDesign: state.extra as dynamic),
+          state.extra is PlanExportRequest
+              ? RoomScannerScreen(
+                  existingDesign: (state.extra as PlanExportRequest).design,
+                  exportPdfOnOpen: true)
+              : RoomScannerScreen(existingDesign: state.extra as dynamic),
         ),
       ),
 

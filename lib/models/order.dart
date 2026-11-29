@@ -384,13 +384,7 @@ class Order {
     this.refundAmount,
   });
 
-  String get paymentMethodLabel => switch (paymentMethod) {
-        'fpx' => 'FPX Online Banking',
-        'card' => 'Credit / Debit Card',
-        'card_fpx' => 'Card / FPX',
-        'ewallet' => 'E-Wallet',
-        _ => paymentMethod,
-      };
+  String get paymentMethodLabel => paymentMethodLabelOf(paymentMethod);
 
   List<String> get resolvedSupplierIds => supplierIds.isNotEmpty
       ? supplierIds
@@ -578,3 +572,11 @@ DateTime? _parseOrderDate(dynamic value) {
   } catch (_) {}
   return DateTime.tryParse(value.toString());
 }
+
+String paymentMethodLabelOf(String method) => switch (method.trim()) {
+      'fpx' => 'FPX Online Banking',
+      'card' => 'Credit / Debit Card',
+      'card_fpx' => 'Card / FPX',
+      'ewallet' => 'E-Wallet',
+      _ => method.trim(),
+    };

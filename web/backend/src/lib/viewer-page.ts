@@ -50,9 +50,14 @@ export function renderViewerPage(token: string): string {
     padding: 8px 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border);
     font-size: 12px; color: var(--muted); white-space: nowrap; transition: opacity .6s; }
   .tools { position: fixed; right: 16px; bottom: max(64px, calc(env(safe-area-inset-bottom) + 64px));
-    display: flex; flex-direction: column; gap: 8px; }
-  .tools button { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--border);
-    background: var(--panel); color: var(--text); font-size: 18px; cursor: pointer; }
+    display: flex; flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end;
+    max-width: calc(100vw - 32px); }
+  .tools button, .tools select { height: 44px; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--text); cursor: pointer; font: inherit; }
+  .tools button { width: 44px; font-size: 18px; }
+  .tools select { padding: 0 10px; font-size: 14px; }
+  .tools #photo { width: auto; padding: 0 14px; font-size: 14px; font-weight: 600; background: var(--accent); color: var(--accent-text); border: none; }
+  .tools #photo:disabled { opacity: 0.5; cursor: default; }
   .status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
     padding: 24px; text-align: center; color: var(--muted); font-size: 14px; pointer-events: none; }
   .status.error { pointer-events: auto; }
@@ -77,8 +82,8 @@ export function renderViewerPage(token: string): string {
   <a class="open-app" id="openApp" href="#">Open in app</a>
 </header>
 <div class="tools">
-  <select id="photo-angle" aria-label="Photo angle"><option value="current">Current angle</option><option value="front">Front</option><option value="side">Side</option><option value="above">Overhead</option></select>
-  <button id="photo" style="width:auto;padding:0 10px" type="button" disabled>Save photo</button>
+  <select id="photo-angle" aria-label="Photo angle"><option value="current">Current angle</option><option value="front">Front</option><option value="side">Side</option><option value="corner">Corner</option><option value="above">Overhead</option><option value="all">All angles (one sheet)</option></select>
+  <button id="photo" type="button" disabled>Save photo</button>
   <button id="reset" type="button" aria-label="Reset view" title="Reset view">⟲</button>
 </div>
 <div class="hint" id="hint">Drag to look around · pinch or scroll to zoom</div>
@@ -356,33 +361,63 @@ function updateCutaway() {
 
 const photo = document.getElementById('photo');
 Promise.all(loadingModels).then(() => { photo.disabled = false; });
+const PHOTO_ANGLES = {front:[0,0.8,1],side:[1,0.8,0],corner:[1,0.9,1],above:[0,1,0.001]};
+const PHOTO_LABELS = {current:'Current angle',front:'Front',side:'Side',corner:'Corner',above:'Overhead'};
+function snapshotAt(angle) {
+  if (angle !== 'current') {
+    controls.target.set(centre.x,0.6,centre.z);
+    camera.position.fromArray(PHOTO_ANGLES[angle]).normalize().multiplyScalar(homeDistance()).add(controls.target);
+    camera.lookAt(controls.target);
+    for (let i=0;i<25;i++) updateCutaway();
+  }
+  renderer.render(scene,camera);
+  const src = renderer.domElement;
+  const copy = document.createElement('canvas');
+  copy.width = src.width; copy.height = src.height;
+  copy.getContext('2d').drawImage(src,0,0);
+  return copy;
+}
+function contactSheet(shots) {
+  const w = shots[0].canvas.width, h = shots[0].canvas.height, pad = Math.round(w*0.02), band = Math.round(h*0.08);
+  const sheet = document.createElement('canvas');
+  sheet.width = w*2 + pad*3; sheet.height = (h+band)*2 + pad*3;
+  const g = sheet.getContext('2d');
+  g.fillStyle = '#ffffff'; g.fillRect(0,0,sheet.width,sheet.height);
+  shots.forEach((s,i) => {
+    const x = pad + (i%2)*(w+pad), y = pad + Math.floor(i/2)*(h+band+pad);
+    g.drawImage(s.canvas,x,y+band);
+    g.fillStyle = '#1b1b2f'; g.font = '600 ' + Math.round(band*0.55) + 'px sans-serif'; g.textBaseline = 'middle';
+    g.fillText(s.label, x, y + band/2);
+  });
+  return sheet;
+}
+function fileStem() {
+  const name = (scene3.name || 'room design').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+  return name || 'room-design';
+}
 photo.addEventListener('click', () => {
   const angle = document.getElementById('photo-angle').value;
   const oldPosition = camera.position.clone();
   const oldRotation = camera.quaternion.clone();
   const oldTarget = controls.target.clone();
   const wallStyles = walls.map(w => [w.mesh.material.opacity, w.mesh.material.depthWrite]);
+  let out;
   try {
-    if (angle !== 'current') {
-      const directions = {front:[0,0.8,1],side:[1,0.8,0],above:[0,1,0.001]};
-      controls.target.set(centre.x,0.6,centre.z);
-      camera.position.fromArray(directions[angle]).normalize().multiplyScalar(homeDistance()).add(controls.target);
-      camera.lookAt(controls.target);
-      for (let i=0;i<25;i++) updateCutaway();
-    }
-    renderer.render(scene,camera);
-    renderer.domElement.toBlob(blob => {
-      if (!blob) return;
-      const link = document.createElement('a');
-      const url = URL.createObjectURL(blob);
-      link.href = url; link.download = 'floor-plan-' + angle + '.jpg'; link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-    },'image/jpeg',0.93);
+    out = angle === 'all'
+      ? contactSheet(['front','side','corner','above'].map(a => ({label:PHOTO_LABELS[a],canvas:snapshotAt(a)})))
+      : snapshotAt(angle);
   } finally {
     camera.position.copy(oldPosition); camera.quaternion.copy(oldRotation); controls.target.copy(oldTarget);
     walls.forEach((w,i)=>{w.mesh.material.opacity=wallStyles[i][0];w.mesh.material.depthWrite=wallStyles[i][1];});
     invalidate();
   }
+  out.toBlob(blob => {
+    if (!blob) return;
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    link.href = url; link.download = fileStem() + '-' + (angle === 'all' ? 'all-angles' : angle) + '.jpg'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  },'image/jpeg',0.93);
 });
 
 const clock = new THREE.Clock();
