@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { authenticate } from '../middleware/authenticate';
 import { requireAdmin } from '../middleware/requireAdmin';
 import { validateBody, validateParams, validateQuery } from '../middleware/validate';
-import { asyncHandler } from '../lib/errors';
+import { ApiError, asyncHandler } from '../lib/errors';
+import { fbDb } from '../config/firebase';
 import { getUserDetail, listUsers } from '../services/users.service';
 import { setSupplierVerification } from '../services/verification.service';
 import { changeUserRole } from '../services/role.service';
@@ -128,6 +129,16 @@ usersRouter.patch(
   asyncHandler(async (req, res) => {
     const { uid } = req.params as { uid: string };
     const { status } = req.body as z.infer<typeof verificationBody>;
+    if (status === 'verified') {
+      const application = await fbDb().collection('verification_applications').doc(uid).get();
+      if (application.get('status') !== 'approved') {
+        throw new ApiError(
+          409,
+          'IC_REVIEW_REQUIRED',
+          'Approve this seller from the Verification page after checking both sides of their IC.'
+        );
+      }
+    }
     const result = await setSupplierVerification(uid, status);
     res.json(result);
   })

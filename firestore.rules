@@ -233,6 +233,14 @@ service cloud.firestore {
     }
 
     // ── Per-user wishlist (owner only) ──
+    match /users/{uid}/ar_sessions/{sessionId} {
+      allow read, delete: if isOwner(uid);
+      allow create, update: if isOwner(uid) &&
+          request.resource.data.keys().hasAll(['name', 'createdAt', 'items']) &&
+          request.resource.data.items is list &&
+          request.resource.data.items.size() <= 60;
+    }
+
     match /users/{uid}/wishlist/{productId} {
       allow read, write: if isOwner(uid);
     }

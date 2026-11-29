@@ -70,25 +70,6 @@ export function createOrdersRouter(deps: OrdersDeps): Router {
     res.json({orders: orders.sort((a,b)=>(b.createdAt || '').localeCompare(a.createdAt || ''))});
   }));
 
-  router.post('/:id/commission', validateParams(orderIdParams), asyncHandler(async (req:Request,res:Response) => {
-    const {id} = orderIdParams.parse(req.params);
-    const {receiveCommission} = await import('../services/checkout.service');
-    await receiveCommission(id);
-    res.json({order:await deps.get(id)});
-  }));
-
-  const selection = z.object({ids:z.array(orderIdParams.shape.id).min(1).max(200)});
-  const withdrawal = selection.extend({cardToken:z.string().regex(/^tok_[a-zA-Z0-9_]+$/)});
-  router.post('/commission-payout/preview', validateBody(selection), asyncHandler(async (req:Request,res:Response) => {
-    const {previewCommissionPayout} = await import('../services/commission-payout.service');
-    res.json(await previewCommissionPayout(selection.parse(req.body).ids));
-  }));
-  router.post('/commission-payout/receive', validateBody(withdrawal), asyncHandler(async (req:Request,res:Response) => {
-    const {payCommissionToCard} = await import('../services/commission-payout.service');
-    const {ids,cardToken} = withdrawal.parse(req.body);
-    res.json(await payCommissionToCard(ids,cardToken));
-  }));
-
   router.patch(
     '/:id',
     validateParams(orderIdParams),

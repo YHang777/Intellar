@@ -411,6 +411,9 @@ class ArView(
                 }
                 "initGoogleCloudAnchorMode" -> handleInitGoogleCloudAnchorMode(result)
                 "uploadAnchor" -> handleUploadAnchor(call, result)
+                "anchorMapQuality" -> handleAnchorMapQuality(call, result)
+                "hostAnchorForDays" -> handleHostAnchorForDays(call, result)
+                "resolveAnchorPose" -> handleResolveAnchorPose(call, result)
                 "downloadAnchor" -> handleDownloadAnchor(call, result)
                 else -> result.notImplemented()
             }
@@ -467,6 +470,10 @@ class ArView(
             }
         }
 
+        sceneView.isFocusable = false
+        sceneView.isFocusableInTouchMode = false
+        rootLayout.isFocusable = false
+        rootLayout.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         rootLayout.addView(sceneView)
 
         sessionChannel.setMethodCallHandler(onSessionMethodCall)
@@ -2286,6 +2293,69 @@ class ArView(
                 sessionChannel.invokeMethod("onError", listOf("Error initializing cloud anchor mode: ${e.message}"))
             }
             result.error("CLOUD_ANCHOR_INIT_ERROR", e.message, null)
+        }
+    }
+
+    private fun enableCloudAnchors(session: com.google.ar.core.Session) {
+        if (session.config.cloudAnchorMode != Config.CloudAnchorMode.ENABLED) {
+            session.configure(session.config.apply { cloudAnchorMode = Config.CloudAnchorMode.ENABLED })
+        }
+    }
+
+    private fun handleAnchorMapQuality(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            val session = sceneView.session ?: return result.success(-1)
+            val node = anchorNodesMap[call.argument<String>("name")] ?: return result.success(-1)
+            val anchor = node.anchor ?: return result.success(-1)
+            enableCloudAnchors(session)
+            val camera = sceneView.frame?.camera ?: return result.success(-1)
+            result.success(session.estimateFeatureMapQualityForHosting(camera.pose).ordinal)
+        } catch (e: Exception) {
+            result.success(-1)
+        }
+    }
+
+    private fun handleHostAnchorForDays(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            val session = sceneView.session ?: return result.error("SESSION_ERROR", "AR session is not ready", null)
+            val anchor = anchorNodesMap[call.argument<String>("name")]?.anchor
+                ?: return result.error("ANCHOR_NOT_FOUND", "Anchor not found", null)
+            val days = (call.argument<Int>("days") ?: 365).coerceIn(1, 365)
+            enableCloudAnchors(session)
+            session.hostCloudAnchorAsync(anchor, days) { cloudId, state ->
+                mainScope.launch {
+                    if (state == CloudAnchorState.SUCCESS && cloudId != null) {
+                        result.success(cloudId)
+                    } else {
+                        result.error("HOSTING_ERROR", state.name, null)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            result.error("HOSTING_ERROR", e.message ?: "HOSTING_FAILED", null)
+        }
+    }
+
+    private fun handleResolveAnchorPose(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            val session = sceneView.session ?: return result.error("SESSION_ERROR", "AR session is not ready", null)
+            val id = call.argument<String>("cloudAnchorId")
+                ?: return result.error("INVALID_ARGUMENT", "Cloud anchor id is required", null)
+            enableCloudAnchors(session)
+            session.resolveCloudAnchorAsync(id) { anchor, state ->
+                mainScope.launch {
+                    if (state == CloudAnchorState.SUCCESS && anchor != null) {
+                        val m = FloatArray(16)
+                        anchor.pose.toMatrix(m, 0)
+                        anchor.detach()
+                        result.success(m.map { it.toDouble() })
+                    } else {
+                        result.error("RESOLVE_ERROR", state.name, null)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            result.error("RESOLVE_ERROR", e.message ?: "RESOLVE_FAILED", null)
         }
     }
 

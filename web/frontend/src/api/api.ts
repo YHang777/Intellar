@@ -1,6 +1,8 @@
 import { apiBlob, apiDelete, apiGet, apiPatch, apiPost } from './client';
 import type {
   AdminOrderDetail,
+  CommissionWallet,
+  CommissionWithdrawal,
   AdminOrderStatus,
   AdminProductDetail,
   AdminStats,
@@ -148,9 +150,6 @@ export interface OrdersQuery {
 }
 
 export const ordersApi = {
-  previewPayout: (ids:string[]) => apiPost<{amount:number;publishableKey:string}>('/orders/commission-payout/preview',{ids}),
-  receivePayout: (ids:string[],cardToken:string) => apiPost<{id:string;status:string}>('/orders/commission-payout/receive',{ids,cardToken}),
-  claim: (id:string) => apiPost<{order:AdminOrderDetail}>('/orders/'+encodeURIComponent(id)+'/commission',{}),
   export: (ids?: string[]) => apiPost<{orders:AdminOrderDetail[]}>('/orders/export',ids ? {scope:'selected',ids} : {scope:'all'}),
   list: (query: OrdersQuery) => {
     const params = new URLSearchParams();
@@ -166,6 +165,16 @@ export const ordersApi = {
 };
 
 /** Marketplace-wide settings (tax rate), stored in `appConfig/marketplace`. */
+export const commissionApi = {
+  wallet: () => apiGet<CommissionWallet>('/commission'),
+  withdraw: (requestId: string, orderIds: string[] | 'all', cardToken: string) =>
+    apiPost<{ withdrawal: CommissionWithdrawal; wallet: CommissionWallet }>('/commission/withdrawals', {
+      requestId,
+      orderIds,
+      cardToken,
+    }),
+};
+
 export const settingsApi = {
   get: () => apiGet<{ settings: AppSettings }>('/settings'),
   update: (patch: { taxRate?: number; commissionRate?: number }) =>

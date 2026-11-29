@@ -15,13 +15,15 @@ String resolveVerificationStatus(
   String userStatus,
   VerificationApplication? application,
 ) {
-  if (application == null) return userStatus;
-  if (userStatus == 'verified' || application.status == 'approved') {
-    return 'verified';
+  if (application == null) {
+    return userStatus == 'verified' || userStatus == 'pending'
+        ? 'none'
+        : userStatus;
   }
+  if (application.status == 'approved') return 'verified';
   if (application.status == 'rejected') return 'rejected';
   if (application.status == 'pending') return 'pending';
-  return userStatus;
+  return userStatus == 'verified' ? 'none' : userStatus;
 }
 
 class VerificationDocument {

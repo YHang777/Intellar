@@ -156,7 +156,9 @@ Future<void> exportRecord(
 }) async {
   try {
     final bytes = await recordBytes(title, format, rows, design: design);
-    final name = '${title.replaceAll(RegExp(r"[^A-Za-z0-9_-]+"), "_")}.$format';
+    final date = DateTime.now().toIso8601String().substring(0, 10);
+    final name =
+        '${title.replaceAll(RegExp(r"[^A-Za-z0-9_-]+"), "_")}_$date.$format';
     final saved = await FilePicker.saveFile(
       fileName: name,
       bytes: bytes,
@@ -191,6 +193,7 @@ class RecordSelectionButton<T> extends StatelessWidget {
             builder:
                 (_, refresh) => AlertDialog(
                   title: Text('Export $title'),
+                  contentPadding: const EdgeInsets.fromLTRB(8, 16, 8, 0),
                   content: SizedBox(
                     width: 420,
                     height: 330,
@@ -232,10 +235,10 @@ class RecordSelectionButton<T> extends StatelessWidget {
                       onPressed: () => Navigator.pop(dialog),
                       child: const Text('Cancel'),
                     ),
-                    for (final type in ['pdf', 'csv'])
-                      TextButton(
+                    for (final type in ['csv', 'pdf'])
+                      FilledButton.tonal(
                         onPressed: selected.isEmpty ? null : () => Navigator.pop(dialog, type),
-                        child: Text(type.toUpperCase()),
+                        child: Text('Save ${type.toUpperCase()}'),
                       ),
                   ],
                 ),
@@ -251,10 +254,13 @@ class RecordSelectionButton<T> extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => TextButton.icon(
-    icon: const Icon(Icons.download_outlined),
-    onPressed: records.isEmpty ? null : () => _choose(context),
-    label: Text('Export $title'),
+  Widget build(BuildContext context) => Align(
+    alignment: Alignment.centerRight,
+    child: OutlinedButton.icon(
+      icon: const Icon(Icons.download_outlined, size: 18),
+      onPressed: records.isEmpty ? null : () => _choose(context),
+      label: Text('Export $title'),
+    ),
   );
 }
 

@@ -44,6 +44,8 @@ class Scene3DPlatformView(
     private var disposed = false
 
     init {
+        sceneView.isFocusable = false
+        sceneView.isFocusableInTouchMode = false
         loadEnvironment()
         channel.setMethodCallHandler { call, result -> handle(call, result) }
     }

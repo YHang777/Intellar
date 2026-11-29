@@ -9,6 +9,7 @@ import { VerificationPage } from './pages/VerificationPage';
 import { ProductFlagsPage } from './pages/ProductFlagsPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { OrdersPage } from './pages/OrdersPage';
+import { CommissionPage } from './pages/CommissionPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AuditLogPage } from './pages/AuditLogPage';
 
@@ -38,6 +39,7 @@ function Shell() {
       {page === 'product-flags' && <ProductFlagsPage query={query} />}
       {page === 'products' && <ProductsPage query={query} />}
       {page === 'orders' && <OrdersPage query={query} />}
+      {page === 'commission' && <CommissionPage />}
       {page === 'audit' && <AuditLogPage />}
       {page === 'settings' && <SettingsPage />}
     </Layout>

@@ -63,7 +63,11 @@ class FinishFootprint {
       FinishFootprint._(kind, newCenter, yaw, widthM, heightM);
 
   bool overlaps(FinishFootprint other, {double toleranceM = 0.03}) {
-    if (other.kind != kind) return false;
+    if (other.kind != kind) {
+      final wall = kind == FinishKind.wall ? this : other;
+      final floor = kind == FinishKind.floor ? this : other;
+      return _wallCrossesFloor(wall, floor, toleranceM);
+    }
     final delta = other.center - center;
     if (kind == FinishKind.floor) {
       if (delta.y.abs() >= 0.5) return false;
@@ -73,6 +77,29 @@ class FinishFootprint {
     if (n1.dot(other._normal()) < 0.7) return false;
     if (delta.dot(n1).abs() >= 0.3) return false;
     return _obbOverlap(delta, other, toleranceM, vertical: true);
+  }
+
+  static bool _wallCrossesFloor(
+      FinishFootprint wall, FinishFootprint floor, double toleranceM) {
+    final wallBottom = wall.center.y - wall.heightM / 2;
+    if (wallBottom > floor.center.y + toleranceM) return false;
+    if (wall.center.y + wall.heightM / 2 < floor.center.y - toleranceM) {
+      return false;
+    }
+    final d = Vector3(floor.center.x - wall.center.x, 0,
+        floor.center.z - wall.center.z);
+    final wu = wall._tangent(), wv = wall._normal();
+    final fu = floor._axisX(), fv = floor._axisZ();
+    const halfThick = 0.025;
+    for (final axis in [wu, wv, fu, fv]) {
+      final dist = d.dot(axis).abs();
+      final e1 = wall.widthM / 2 * wu.dot(axis).abs() +
+          halfThick * wv.dot(axis).abs();
+      final e2 = floor.widthM / 2 * fu.dot(axis).abs() +
+          floor.heightM / 2 * fv.dot(axis).abs();
+      if (dist >= e1 + e2 - toleranceM) return false;
+    }
+    return true;
   }
 
   Vector3 _normal() => Vector3(math.sin(yaw), 0, math.cos(yaw));

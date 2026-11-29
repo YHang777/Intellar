@@ -238,31 +238,3 @@ export function buildInvoice(order: AdminOrderDetail): jsPDF {
 export function downloadInvoice(order: AdminOrderDetail): void {
   buildInvoice(order).save(invoiceFilename(order));
 }
-
-export function exportTransactions(orders: AdminOrderDetail[], format: 'csv' | 'pdf') {
-  const header = ['Order','Placed','Payment status','Paid at','Method','Stripe reference','Subtotal (RM)','Discount (RM)','Tax (RM)','Total (RM)','Refund (RM)'];
-  const values = orders.map(o => [o.orderNumber || o.orderId,o.createdAt,o.paymentStatus,o.paidAt,o.paymentMethod,o.paymentIntentId,o.subtotal,o.discount,o.tax,o.total,o.refundAmount]);
-  if (format === 'pdf') {
-    const pdf = new jsPDF();
-    let y = 18;
-    pdf.setFontSize(15);
-    pdf.text('Transaction records',14,y); y += 10;
-    pdf.setFontSize(10);
-    for (const row of values) {
-      if (y > 213) {pdf.addPage(); y=18;}
-      header.forEach((field,i) => {pdf.text(field + ': ' + (row[i] ?? ''),14,y); y+=5;});
-      y += 6;
-    }
-    pdf.save('transactions.pdf');
-    return;
-  }
-  const escape = (v: unknown) => {
-    let s = String(v ?? '');
-    if (typeof v === 'string' && /^\s*[=+@-]|^[\t\r\n]/.test(s)) s="'"+s;
-    return '"' + s.replace(/"/g,'""') + '"';
-  };
-  const csv = [header,...values].map(row=>row.map(escape).join(',')).join('\r\n');
-  const url = URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));
-  const link = document.createElement('a'); link.href=url; link.download='transactions.csv'; link.click();
-  setTimeout(()=>URL.revokeObjectURL(url),10000);
-}

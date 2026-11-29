@@ -97,9 +97,18 @@ void main() {
   });
 
   group('FinishFootprint cross-kind', () {
-    test('a floor tile and a wall panel never count as stacked', () {
-      expect(floorTile().overlaps(wallPanel()), isFalse);
-      expect(wallPanel().overlaps(floorTile()), isFalse);
+    test('a floor tile running through a wall panel overlaps it', () {
+      expect(floorTile().overlaps(wallPanel()), isTrue);
+      expect(wallPanel().overlaps(floorTile()), isTrue);
+    });
+
+    test('a floor tile flush against a wall panel is allowed', () {
+      expect(floorTile(z: 1.5).overlaps(wallPanel()), isFalse);
+      expect(wallPanel().overlaps(floorTile(z: -1.52)), isFalse);
+    });
+
+    test('a wall panel hung above the floor never touches the floor tile', () {
+      expect(wallPanel(y: 1.35 + 0.5).overlaps(floorTile()), isFalse);
     });
 
     test('fromTransform reads center and yaw like the anchors write them', () {

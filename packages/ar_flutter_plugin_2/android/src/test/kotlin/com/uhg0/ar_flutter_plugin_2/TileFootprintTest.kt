@@ -20,5 +20,7 @@ class TileFootprintTest {
         assertFalse(wall.overlaps(wall.copy(baseY = 1.2)))
         assertTrue(wall.overlaps(floor))
         assertFalse(wall.overlaps(floor.copy(z = 0.526)))
+        assertFalse(wall.overlaps(floor.copy(z = 0.5)))
+        assertFalse(floor.overlaps(floor.copy(x = 0.98)))
     }
 }

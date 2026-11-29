@@ -1,7 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
-import '../../data/ar_previews.dart' show arLayoutDirectory;
+import 'dart:ui' as ui;
 import 'dart:math' as math;
 
 import 'package:ar_flutter_plugin_2/ar_flutter_plugin.dart';
@@ -37,6 +36,10 @@ import '../../../../../shared/widgets/confirm_dialog.dart';
 import '../../../../../shared/widgets/float_button.dart';
 import '../../../../../services/model_generation/model_glb_resolver.dart';
 import '../../data/ar_product_entry.dart';
+import '../../data/ar_saved_session.dart';
+import '../../data/room_shape_match.dart';
+import '../../../../auth/presentation/providers/auth_providers.dart';
+import '../../../marketplace/presentation/providers/marketplace_providers.dart';
 import '../../data/ar_session_recorder.dart';
 import '../../data/cloud_zone_builder.dart';
 import '../../data/depth_cloud.dart';
@@ -103,9 +106,11 @@ class _OverlaySnapshot {
 }
 
 class _PlacedItem {
-  _PlacedItem(this.label, this.node, this.anchor, {this.footprint});
+  _PlacedItem(this.label, this.node, this.anchor,
+      {this.footprint, this.source = const {}});
 
   final String label;
+  final Map<String, dynamic> source;
   final ARNode node;
   final ARAnchor anchor;
   FinishFootprint? footprint;
@@ -120,7 +125,10 @@ class _PendingFinish {
     required this.footprintWidthM,
     required this.footprintHeightM,
     this.floorFinish,
+    this.source = const {},
   });
+
+  final Map<String, dynamic> source;
 
   final String kindWord;
 
@@ -211,8 +219,8 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   String? _arError;
   bool _planesFound = false;
   bool _busy = false;
-  Directory? _layoutToPlace;
-  final String _planeSession = DateTime.now().microsecondsSinceEpoch.toString();
+  ArSavedSession? _sessionToRestore;
+  Timer? _restoreShapeTimer;
 
   bool _checking = true;
   bool _arCoreAvailable = false;
@@ -456,6 +464,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
 
   @override
   void dispose() {
+    _restoreShapeTimer?.cancel();
     _watchdog?.cancel();
     _chipTimer?.cancel();
     _generationTicker?.cancel();
@@ -1620,11 +1629,15 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
 
   Future<void> _onPlaneOrPointTap(List<ARHitTestResult> hits) async {
     if (_busy) return;
-    final layout = _layoutToPlace;
-    if (layout != null) {
+    final restoring = _sessionToRestore;
+    if (restoring != null) {
       final planes = hits.where((hit) => hit.type == ARHitTestResultType.plane);
-      if (planes.isEmpty) { _showMessage("Tap a scanned surface."); return; }
-      await _restoreLayout(layout, planes.first);
+      if (planes.isEmpty) {
+        _showMessage('Tap the floor where the first item was.');
+        return;
+      }
+      final origin = await _tapOrigin(planes.first);
+      if (origin != null) await _restoreSession(restoring, origin, 'your tap');
       return;
     }
     if (hits.isEmpty &&
@@ -1701,6 +1714,9 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         failureMessage: 'Could not load the 3D model for ${entry.name}.',
         requiredPlacement: placement,
         footprintDims: footprintDims,
+        source: entry.isProduct
+            ? {'k': 'product', 'id': entry.product!.product.id}
+            : {'k': 'lib'},
       );
       if (placed == null) return;
       if (!mounted) return;
@@ -1776,6 +1792,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     ({double widthM, double depthM, double centerX, double centerZ})?
         footprintDims,
     Future<void> Function(Matrix4 transform)? cutoutBaker,
+    Map<String, dynamic> source = const {},
   }) async {
     final ARHitTestResult? hit;
     final liveFloorY = _currentLiveFloorY;
@@ -2032,7 +2049,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       _showMessage(failureMessage);
       return null;
     }
-    return _PlacedItem(label, node, anchor, footprint: footprint);
+    return _PlacedItem(label, node, anchor, footprint: footprint, source: source);
   }
 
   void _showLiveFloorScanHint() {
@@ -2327,6 +2344,20 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
           footprintWidthM: footprintWidthM,
           footprintHeightM: footprintHeightM,
           floorFinish: floorFinish,
+          source: isFloor
+              ? {
+                  'k': 'floor',
+                  'type': selection.floorType.name,
+                  'color': selection.floorColorArgb,
+                  'size': selection.floorSizeM,
+                }
+              : {
+                  'k': 'wall',
+                  'type': selection.wallType.name,
+                  'color': selection.wallColorArgb,
+                  'w': _panelWidth,
+                  'h': _panelHeight,
+                },
         );
       });
     } catch (e) {
@@ -2448,6 +2479,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         cutoutBaker: isFloor && floorFinish != null
             ? (transform) => _bakeFinishCutouts(node, floorFinish, transform)
             : null,
+        source: pending.source,
       );
       if (placed == null) return;
       if (!mounted) return;
@@ -3763,9 +3795,14 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
           child: SingleChildScrollView(child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (_placed.isNotEmpty) item('saveLayout', Icons.save_outlined, 'Save layout', 'Keep the models and their positions on this device'),
-              if (_layoutToPlace != null) item('cancelLoad', Icons.close, 'Cancel placement', 'Return to placing individual models'),
-              if (_placed.isEmpty) item('loadLayout', Icons.folder_open, 'Open layout', 'Place a saved arrangement in this room'),
+              if (_placed.isNotEmpty)
+                item('saveLayout', Icons.save_outlined, 'Save AR session',
+                    'Save to your account so it comes back in the same spot'),
+              if (_sessionToRestore != null)
+                item('cancelLoad', Icons.close, 'Stop restoring',
+                    'Go back to placing items one by one'),
+              item('loadLayout', Icons.folder_open, 'My AR sessions',
+                  'Open a saved session in this room'),
               item('photo', Icons.add_a_photo_outlined, 'Save photo',
                   'Keep a picture of this view'),
               item('photos', Icons.collections_outlined, 'My AR photos',
@@ -3794,11 +3831,11 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     if (!mounted || action == null) return;
     switch (action) {
       case 'saveLayout':
-        await _saveLayout();
+        await _saveSession();
       case 'loadLayout':
-        await _chooseLayout();
+        await _openSessions();
       case 'cancelLoad':
-        _layoutToPlace = null;
+        _stopRestoring();
       case 'photo':
         await _savePreview();
       case 'photos':
@@ -3816,183 +3853,471 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
 
 
 
-  Future<Directory> _layoutsDirectory() => arLayoutDirectory(
-    ProviderScope.containerOf(context,listen:false).read(arPreviewStoreProvider).ownerId);
+  // ── Saved AR sessions (account) ──
 
-  Future<Matrix4> _layoutOrigin(Vector3 position) async {
-    final camera = await _session?.getCameraPose();
-    if (camera == null) throw StateError('Tracking unavailable');
-    final axis = camera.getColumn(2);
-    return Matrix4.translation(position)..rotateY(math.atan2(axis.x, axis.z));
+  ProviderContainer get _container =>
+      ProviderScope.containerOf(context, listen: false);
+
+  String? get _accountUid {
+    final user = _container.read(currentUserProvider);
+    return user == null || user.isGuest ? null : user.uid;
   }
 
-  Future<void> _saveLayout() async {
-    if (_busy || _placed.isEmpty) return;
-    _busy = true;
-    Directory? draft;
-    try {
-      final root = await _layoutsDirectory();
-      final target = '${root.path}/${DateTime.now().millisecondsSinceEpoch}';
-      draft = await Directory('$target.tmp').create();
-      final rows = <Map<String, dynamic>>[];
-      Matrix4? inverse;
-      for (final item in List.of(_placed)) {
-        final world = await _objects?.worldPose(item.node.name);
-        if (world == null) throw StateError('Missing pose');
-        final position = Vector3.zero(),
-            rotation = Quaternion.identity(),
-            scale = Vector3.zero();
-        world.decompose(position, rotation, scale);
-        inverse ??= Matrix4.inverted(await _layoutOrigin(position));
-        final relative = inverse * Matrix4.compose(position, rotation, Vector3.all(1));
-        final node = item.node.toMap()..remove('name');
-        if (item.node.type == NodeType.fileSystemAppFolderGLB) {
-          final file = '${rows.length}.glb';
-          await File.fromUri(Uri.parse(item.node.uri)).copy('${draft.path}/$file');
-          node['uri'] = file;
+  Future<double?> _cameraYaw() async {
+    final camera = await _session?.getCameraPose();
+    if (camera == null) return null;
+    final axis = camera.getColumn(2);
+    return math.atan2(axis.x, axis.z);
+  }
+
+  static Matrix4 _yawOnly(Matrix4 m) {
+    final z = m.getColumn(2);
+    return Matrix4.translation(m.getTranslation())
+      ..rotateY(math.atan2(z.x, z.z));
+  }
+
+  static WallLine? _wallLineOf(PlaneQuad q, Matrix4 toLocal) {
+    final pts = [
+      for (final c in planeQuadCorners(q)) toLocal.transform3(Vector3.copy(c)),
+    ];
+    if (pts.length < 2) return null;
+    var best = 0.0;
+    WallLine? line;
+    for (var i = 0; i < pts.length; i++) {
+      for (var j = i + 1; j < pts.length; j++) {
+        final d = math.pow(pts[i].x - pts[j].x, 2) + math.pow(pts[i].z - pts[j].z, 2);
+        if (d > best) {
+          best = d.toDouble();
+          line = WallLine(pts[i].x, pts[i].z, pts[j].x, pts[j].z);
         }
-        final trackedPlane = await _objects?.supportPlane(item.node.name);
-        rows.add({
-          'label': item.label,
-          'planeSession': trackedPlane != null ? _planeSession : item.node.data?['sourcePlaneSession'] ?? _planeSession,
-          'planeId': trackedPlane ?? item.node.data?['sourcePlaneId'] ?? item.node.data?['planeId'],
-          'node': node,
-          'pose': relative.storage.toList(),
-          if (item.footprint case final fp?) 'finish': [fp.kind.name, fp.widthM, fp.heightM],
-        });
       }
-      try {
-        final image = await _session?.snapshotBytes().timeout(const Duration(seconds:3));
-        if (image != null && image.isNotEmpty) await File('${draft.path}/preview.png').writeAsBytes(image);
-      } catch (_) {
-        // Model records remain available when the AR camera cannot provide a still.
-      }
-      await File('${draft.path}/layout.json').writeAsString(jsonEncode(rows), flush: true);
-      await draft.rename(target);
-      draft = null;
-      if (mounted) _showMessage('AR layout saved on this device.');
+    }
+    return line;
+  }
+
+  Future<List<int>?> _sessionThumb() async {
+    try {
+      final bytes = await _session?.snapshotBytes().timeout(const Duration(seconds: 3));
+      if (bytes == null || bytes.isEmpty) return null;
+      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 360);
+      final frame = await codec.getNextFrame();
+      final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+      final out = data?.buffer.asUint8List();
+      return out != null && out.length < 600000 ? out : null;
     } catch (_) {
-      if (mounted)
-        _showMessage('Could not save the layout. Keep the camera tracking and try again.');
-    } finally {
-      _busy = false;
-      if (draft != null && await draft.exists()) await draft.delete(recursive: true);
+      return null;
     }
   }
 
-  Future<void> _chooseLayout() async {
+  Future<String?> _askSessionName() async {
+    final ctrl = TextEditingController(
+        text: 'AR session ${DateTime.now().toLocal().toString().substring(0, 16)}');
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Save AR session'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          maxLength: 60,
+          decoration: const InputDecoration(labelText: 'Name'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, ctrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (name == null) return null;
+    return name.isEmpty ? 'AR session' : name;
+  }
+
+  Future<String?> _hostOrigin(Matrix4 origin) async {
+    final anchors = _anchors;
+    if (anchors == null) return null;
+    final anchor = ARPlaneAnchor(transformation: origin);
+    if (await anchors.addAnchor(anchor) != true) return null;
     try {
-      final root = await _layoutsDirectory();
-      final dirs =
-          await root
-              .list()
-              .where((e) => e is Directory && !e.path.endsWith('.tmp'))
-              .cast<Directory>()
-              .toList();
-      dirs.sort((a, b) => b.path.compareTo(a.path));
-      if (!mounted) return;
-      if (dirs.isEmpty) {
-        _showMessage('No saved AR layouts yet.');
-        return;
+      const labels = ['not enough detail yet', 'good enough', 'great'];
+      final until = DateTime.now().add(const Duration(seconds: 25));
+      var quality = -1;
+      while (mounted && DateTime.now().isBefore(until)) {
+        quality = await anchors.anchorMapQuality(anchor);
+        if (quality >= 1) break;
+        _showMessage(
+            'Walk slowly around the first item so the spot can be found again '
+            '(${quality < 0 ? 'checking' : labels[quality]}).',
+            color: AppColors.primaryLight,
+            duration: const Duration(seconds: 2));
+        await Future<void>.delayed(const Duration(milliseconds: 900));
       }
-      final selected = await showDialog<Directory>(
-        context: context,
-        builder:
-            (ctx) => SimpleDialog(
-              title: const Text('Saved AR layouts'),
+      _showMessage('Saving the spot online…',
+          color: AppColors.primaryLight, duration: const Duration(seconds: 8));
+      return await anchors
+          .hostAnchorForDays(anchor, days: 365)
+          .timeout(const Duration(seconds: 45));
+    } catch (e) {
+      BootTrace.log('ar-screen: cloud anchor host failed: $e');
+      return null;
+    } finally {
+      await anchors.removeAnchor(anchor);
+    }
+  }
+
+  Future<void> _saveSession() async {
+    if (_busy || _placed.isEmpty) return;
+    final uid = _accountUid;
+    if (uid == null) {
+      _showMessage('Sign in to save AR sessions to your account.');
+      return;
+    }
+    final name = await _askSessionName();
+    if (name == null || !mounted) return;
+    _busy = true;
+    try {
+      final firstPose = await _objects?.worldPose(_placed.first.node.name);
+      final cameraYaw = await _cameraYaw();
+      if (firstPose == null || cameraYaw == null) {
+        throw StateError('tracking');
+      }
+      final origin = _yawOnly(firstPose);
+      final toLocal = Matrix4.inverted(origin);
+      final items = <ArSavedItem>[];
+      final planeIds = <String>{};
+      for (final item in List.of(_placed)) {
+        final world = await _objects?.worldPose(item.node.name);
+        if (world == null) continue;
+        final position = Vector3.zero(), scale = Vector3.zero();
+        final rotation = Quaternion.identity();
+        world.decompose(position, rotation, scale);
+        final rel = toLocal * Matrix4.compose(position, rotation, Vector3.all(1));
+        final node = item.node.toMap()..remove('name');
+        final data = Map<String, dynamic>.from(node['data'] as Map? ?? const {})
+          ..remove('planeId')
+          ..remove('sourcePlaneId')
+          ..remove('sourcePlaneSession');
+        node['data'] = data;
+        if (item.source['k'] != 'lib') node.remove('uri');
+        final plane = await _objects?.supportPlane(item.node.name) ??
+            item.node.data?['planeId'];
+        if (plane != null) planeIds.add(plane.toString());
+        final fp = item.footprint;
+        items.add(ArSavedItem(
+          label: item.label,
+          source: item.source.isEmpty ? {'k': 'lib'} : item.source,
+          node: node,
+          pose: (rel as Matrix4).storage.toList(),
+          planeId: plane?.toString(),
+          finish: fp == null ? null : [fp.kind.name, fp.widthM, fp.heightM],
+        ));
+      }
+      if (items.isEmpty) throw StateError('no items');
+      final walls = [
+        for (final q in _wallZoneQuads)
+          if (_wallLineOf(q, toLocal) case final w? when w.length >= 0.4) w,
+      ];
+      final floorY = _currentLiveFloorY;
+      final thumb = await _sessionThumb();
+      final cloudId = await _hostOrigin(origin);
+      final z = origin.getColumn(2);
+      final session = ArSavedSession(
+        id: '',
+        name: name,
+        createdAt: DateTime.now(),
+        items: items,
+        walls: walls,
+        planeIds: planeIds.toList(),
+        cloudAnchorId: cloudId,
+        cloudAnchorExpiresAt:
+            cloudId == null ? null : DateTime.now().add(const Duration(days: 365)),
+        originAboveFloorM:
+            floorY == null ? null : origin.getTranslation().y - floorY,
+        preview: thumb,
+        cameraYawOffset: math.atan2(z.x, z.z) - cameraYaw,
+      );
+      await ArSessionStore(uid).save(session);
+      if (!mounted) return;
+      _showMessage(
+          cloudId != null
+              ? 'Saved. Open it here again and it comes back in the same spot.'
+              : walls.length >= 2
+                  ? 'Saved. It will line up with the walls when you open it here again.'
+                  : 'Saved. Scan the walls next time, or tap the floor to place it.',
+          duration: const Duration(seconds: 5));
+    } catch (e) {
+      BootTrace.log('ar-screen: save session failed: $e');
+      if (mounted) {
+        _showMessage('Could not save this AR session. Keep the camera tracking and try again.');
+      }
+    } finally {
+      _busy = false;
+    }
+  }
+
+  Future<void> _openSessions() async {
+    final uid = _accountUid;
+    if (uid == null) {
+      _showMessage('Sign in to see your saved AR sessions.');
+      return;
+    }
+    final store = ArSessionStore(uid);
+    List<ArSavedSession> sessions;
+    try {
+      sessions = await store.list();
+    } catch (_) {
+      if (mounted) _showMessage('Could not load your AR sessions. Check your connection.');
+      return;
+    }
+    if (!mounted) return;
+    if (sessions.isEmpty) {
+      _showMessage('No saved AR sessions yet. Place items, then use Save AR session.');
+      return;
+    }
+    final picked = await showModalBottomSheet<ArSavedSession>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheet) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheet).height * 0.7),
+          child: StatefulBuilder(
+            builder: (_, refresh) => ListView(
+              shrinkWrap: true,
               children: [
-                for (final dir in dirs)
-                  SimpleDialogOption(
-                    onPressed: () => Navigator.pop(ctx, dir),
-                    child: Text(
-                      DateTime.fromMillisecondsSinceEpoch(
-                        int.parse(dir.uri.pathSegments.where((s) => s.isNotEmpty).last),
-                      ).toLocal().toString().split('.').first,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text('My AR sessions',
+                      style: GoogleFonts.poppins(fontSize: 16, fontWeight: FontWeight.w600)),
+                ),
+                for (final s in sessions)
+                  ListTile(
+                    leading: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: SizedBox(
+                        width: 56,
+                        height: 56,
+                        child: s.preview == null
+                            ? ColoredBox(
+                                color: AppColors.border,
+                                child: const Icon(Icons.view_in_ar_outlined))
+                            : Image.memory(Uint8List.fromList(s.preview!), fit: BoxFit.cover),
+                      ),
+                    ),
+                    title: Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(
+                        '${s.items.length} item${s.items.length == 1 ? '' : 's'} · '
+                        '${s.createdAt.toLocal().toString().substring(0, 16)}\n'
+                        '${s.cloudAnchorLive ? 'Finds the spot automatically' : s.walls.length >= 2 ? 'Lines up with the walls' : 'Tap the floor to place'}',
+                        style: GoogleFonts.poppins(fontSize: 12)),
+                    isThreeLine: true,
+                    onTap: () => Navigator.pop(sheet, s),
+                    trailing: IconButton(
+                      tooltip: 'Delete',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () async {
+                        try {
+                          await store.delete(s.id);
+                          refresh(() => sessions.remove(s));
+                        } catch (_) {}
+                      },
                     ),
                   ),
               ],
             ),
-      );
-      if (selected != null && mounted) {
-        _layoutToPlace = selected;
-        _showMessage('Face the original direction and tap where the first item belongs.');
-      }
-    } catch (_) {
-      if (mounted) _showMessage('Could not open saved layouts.');
+          ),
+        ),
+      ),
+    );
+    if (picked != null && mounted) _beginRestore(picked);
+  }
+
+  void _beginRestore(ArSavedSession s) {
+    _stopRestoring();
+    setState(() => _sessionToRestore = s);
+    _showMessage(
+        s.cloudAnchorLive
+            ? 'Point the camera at where you saved "${s.name}" and move slowly…'
+            : 'Scan the walls, or tap the floor where the first item was.',
+        color: AppColors.primaryLight,
+        duration: const Duration(seconds: 6));
+    if (s.cloudAnchorLive) {
+      _anchors
+          ?.resolveAnchorPose(s.cloudAnchorId!)
+          .timeout(const Duration(seconds: 90))
+          .then((pose) {
+        if (!mounted || !identical(_sessionToRestore, s)) return;
+        _restoreSession(s, _yawOnly(Matrix4.fromList(pose)), 'Cloud Anchor');
+      }).catchError((Object e) {
+        BootTrace.log('ar-screen: cloud anchor resolve failed: $e');
+        if (mounted && identical(_sessionToRestore, s)) {
+          _showMessage(
+              'Could not find the saved spot automatically. Scan the walls or tap the floor where the first item was.',
+              color: AppColors.warning,
+              duration: const Duration(seconds: 6));
+        }
+      });
+    }
+    if (s.walls.length >= 2) {
+      _restoreShapeTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
+        if (!mounted || !identical(_sessionToRestore, s) || _busy) return;
+        final live = [
+          for (final q in _wallZoneQuads)
+            if (_wallLineOf(q, Matrix4.identity()) case final w? when w.length >= 0.4) w,
+        ];
+        final floorY = _currentLiveFloorY;
+        if (live.length < 2 || floorY == null) return;
+        final m = matchRoomShape(s.walls, live);
+        if (m == null) return;
+        final origin = Matrix4.translation(
+            Vector3(m.pose.x, floorY + (s.originAboveFloorM ?? 0), m.pose.z))
+          ..rotateY(-m.pose.yaw);
+        _restoreSession(s, origin, 'the room shape');
+      });
     }
   }
 
-  Future<void> _restoreLayout(Directory dir, ARHitTestResult hit) async {
-    _busy = true;
-    final added = <_PlacedItem>[];
-    final anchors = <ARPlaneAnchor>[];
-    try {
-      final rows = jsonDecode(await File('${dir.path}/layout.json').readAsString()) as List;
-      final firstData = rows.first['node']['data'];
-      final needsFloor = firstData?['horizontalOnly'] == true;
-      if (needsFloor && !ArPlacementPolicy.isHorizontalPlane(hit)) {
-        _showMessage('Tap a scanned floor to restore this layout.');
-        return;
-      }
-      final origin = await _layoutOrigin(hit.worldTransform.getTranslation());
-      for (final row in rows) {
-        final transform = origin * Matrix4.fromList(List<double>.from(row['pose']));
-        final map = Map<String, dynamic>.from(row['node']);
-        if (map['type'] == NodeType.fileSystemAppFolderGLB.index) {
-          map['uri'] = File('${dir.path}/${map['uri']}').uri.toString();
-        }
-        final data = Map<String,dynamic>.from(map['data'] ?? {})..remove('planeId');
-        data['sourcePlaneId'] = row['planeId'];
-        data['sourcePlaneSession'] = row['planeSession'];
-        if (identical(row,rows.first) && hit.planeId != null) data['planeId'] = hit.planeId;
-        if (row['finish'] case [final kind,final width,final height]) {
-          data.addAll({'finishKind':kind,'finishWidth':width,'finishHeight':height});
-        }
-        final node = ARNode(
-          type: NodeType.values[map['type']],
-          uri: map['uri'],
-          transformation: Matrix4.fromList(List<double>.from(map['transformation'])),
-          data: data,
+  void _stopRestoring() {
+    _restoreShapeTimer?.cancel();
+    _restoreShapeTimer = null;
+    if (_sessionToRestore != null && mounted) {
+      setState(() => _sessionToRestore = null);
+    }
+  }
+
+  Future<Matrix4?> _tapOrigin(ARHitTestResult hit) async {
+    final yaw = await _cameraYaw();
+    if (yaw == null) {
+      _showMessage('Keep the camera tracking and tap again.');
+      return null;
+    }
+    final offset = _sessionToRestore?.cameraYawOffset ?? 0;
+    return Matrix4.translation(hit.worldTransform.getTranslation())
+      ..rotateY(yaw + offset);
+  }
+
+  Future<File?> _sessionModelFile(
+      Map<String, dynamic> src, Map<String, File?> productFiles) async {
+    switch (src['k']) {
+      case 'product':
+        final id = src['id']?.toString() ?? '';
+        if (productFiles.containsKey(id)) return productFiles[id];
+        File? file;
+        try {
+          final products = await _container.read(marketplaceProductsProvider.future);
+          final product = products.where((p) => p.id == id).firstOrNull;
+          if (product != null) {
+            final resolver = ModelGlbResolver();
+            try {
+              file = (await resolver.resolveProductGlb(product)).file;
+            } finally {
+              resolver.dispose();
+            }
+          }
+        } catch (_) {}
+        return productFiles[id] = file;
+      case 'floor':
+        final finish = FloorFinish(
+          type: FloorFinishType.values.byName(src['type'] as String),
+          colorArgb: (src['color'] as num).toInt(),
+          sizeM: (src['size'] as num).toDouble(),
         );
-        final anchor = ARPlaneAnchor(transformation: transform);
-        if (await _anchors?.addAnchor(anchor) != true) throw StateError('Anchor failed');
-        anchors.add(anchor);
-        if (await _objects?.addNode(node, planeAnchor: anchor) != true)
-          throw StateError('Model failed');
-        final f = row['finish'];
-        added.add(
-          _PlacedItem(
-            row['label'],
-            node,
-            anchor,
-            footprint:
-                f == null
-                    ? null
-                    : FinishFootprint.fromTransform(
-                      FinishKind.values.byName(f[0]),
-                      transform,
-                      widthM: f[1],
-                      heightM: f[2],
-                    ),
+        return File(await saveGlbToAppDocuments(generateFloorGlb(finish: finish),
+            fileName: 'session_floor_${DateTime.now().microsecondsSinceEpoch}.glb'));
+      case 'wall':
+        final bytes = generateWallGlb(
+          widthM: (src['w'] as num).toDouble(),
+          heightM: (src['h'] as num).toDouble(),
+          finish: WallFinish(
+            type: WallFinishType.values.byName(src['type'] as String),
+            colorArgb: (src['color'] as num).toInt(),
           ),
         );
+        return File(await saveGlbToAppDocuments(bytes,
+            fileName: 'session_wall_${DateTime.now().microsecondsSinceEpoch}.glb'));
+    }
+    return null;
+  }
+
+  Future<void> _restoreSession(ArSavedSession s, Matrix4 origin, String via) async {
+    if (!identical(_sessionToRestore, s) || _busy) return;
+    _busy = true;
+    _restoreShapeTimer?.cancel();
+    _restoreShapeTimer = null;
+    setState(() => _sessionToRestore = null);
+    final added = <_PlacedItem>[];
+    var missing = 0;
+    final productFiles = <String, File?>{};
+    try {
+      for (final row in s.items) {
+        try {
+          final map = row.node;
+          var uri = map['uri'] as String?;
+          if (row.source['k'] != 'lib') {
+            final file = await _sessionModelFile(row.source, productFiles);
+            uri = file == null ? null : Uri.file(file.path).toString();
+          }
+          if (uri == null) {
+            missing++;
+            continue;
+          }
+          final transform = origin * Matrix4.fromList(row.pose) as Matrix4;
+          final data = Map<String, dynamic>.from(map['data'] as Map? ?? const {});
+          if (row.finish case [final kind, final w, final h]) {
+            data.addAll({'finishKind': kind, 'finishWidth': w, 'finishHeight': h});
+          }
+          final node = ARNode(
+            type: NodeType.values[(map['type'] as num).toInt()],
+            uri: uri,
+            transformation: Matrix4.fromList(
+                [for (final v in map['transformation'] as List) (v as num).toDouble()]),
+            data: data,
+          );
+          final anchor = ARPlaneAnchor(transformation: transform);
+          if (await _anchors?.addAnchor(anchor) != true) {
+            missing++;
+            continue;
+          }
+          if (await _objects?.addNode(node, planeAnchor: anchor) != true) {
+            await _anchors?.removeAnchor(anchor);
+            missing++;
+            continue;
+          }
+          final f = row.finish;
+          added.add(_PlacedItem(
+            row.label,
+            node,
+            anchor,
+            source: row.source,
+            footprint: f == null
+                ? null
+                : FinishFootprint.fromTransform(
+                    FinishKind.values.byName(f[0] as String),
+                    transform,
+                    widthM: (f[1] as num).toDouble(),
+                    heightM: (f[2] as num).toDouble(),
+                  ),
+          ));
+        } catch (e) {
+          BootTrace.log('ar-screen: restore item failed: $e');
+          missing++;
+        }
       }
-      if (!mounted) throw StateError('Session ended');
+      if (!mounted) return;
       setState(() {
-        _layoutToPlace = null;
         _placed.addAll(added);
         _sessionWasLive = true;
       });
-      _showMessage('Layout restored.');
-    } catch (_) {
-      for (final item in added) {
-        await _objects?.removeNode(item.node);
-      }
-      for (final a in anchors) {
-        await _anchors?.removeAnchor(a);
-      }
-      if (mounted)
-        _showMessage('Could not restore this layout. Scan the surface and try again.');
+      _showMessage(
+          added.isEmpty
+              ? 'Could not place this session. Try again.'
+              : 'Restored ${added.length} item${added.length == 1 ? '' : 's'} using $via'
+                  '${missing > 0 ? ' ($missing could not load)' : ''}.',
+          color: added.isEmpty ? AppColors.warning : AppColors.accent,
+          duration: const Duration(seconds: 5));
     } finally {
       _busy = false;
     }

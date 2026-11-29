@@ -343,3 +343,42 @@ export interface AuditLogEntry {
   details: Record<string, unknown>;
   at: string | null;
 }
+
+export type CommissionState = 'pending' | 'available' | 'withdrawn';
+
+export interface CommissionItem {
+  orderId: string;
+  orderNumber: string;
+  placedAt: string;
+  orderStatus: string;
+  goods: number;
+  rate: number;
+  amount: number;
+  state: CommissionState;
+  withdrawalId: string | null;
+}
+
+export interface CommissionWithdrawal {
+  id: string;
+  amount: number;
+  orderIds: string[];
+  orderNumbers: string[];
+  cardBrand: string;
+  cardLast4: string;
+  availableBefore: number;
+  availableAfter: number;
+  status: string;
+  transferIds: string[];
+  createdAt: string;
+  createdBy: string;
+}
+
+export interface CommissionWallet {
+  earned: number;
+  pending: number;
+  available: number;
+  withdrawn: number;
+  publishableKey: string;
+  items: CommissionItem[];
+  withdrawals: CommissionWithdrawal[];
+}

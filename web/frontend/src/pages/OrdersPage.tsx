@@ -1,5 +1,4 @@
-import { CommissionPayoutModal } from '../components/CommissionPayoutModal';
-import { exportTransactions } from '../lib/invoicePdf';
+import { downloadCsv, downloadPdfTable } from '../lib/records';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ordersApi } from '../api/api';
 import { ApiError } from '../api/client';
@@ -102,16 +101,28 @@ export function OrdersPage({ query }: { query: string }) {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [scope, setScope] = useState<'all'|'selected'>('selected');
-  const [payoutIds,setPayoutIds] = useState<string[] | null>(null);
-  const [claiming,setClaiming] = useState(false);
   const [exporting,setExporting] = useState(false);
   async function downloadRecords(format: 'pdf'|'csv') {
     setExporting(true);
     try {
-      const {orders} = await ordersApi.export(scope === 'all' ? undefined : [...checked]);
+      const {orders} = await ordersApi.export(checked.size ? [...checked] : undefined);
       if (!orders.length) { push('error','No transactions to export.'); return; }
-      exportTransactions(orders,format);
+      const header = ['Order','Placed','Status','Payment','Paid at','Method','Customer','Email','Phone','Items','Subtotal','Discount','Tax','Total','Commission','Refund','Stripe ref'];
+      const data = orders.map(o => [
+        o.orderNumber || o.orderId, o.createdAt ? new Date(o.createdAt).toLocaleString('en-MY') : '', o.status, o.paymentStatus,
+        o.paidAt ? new Date(o.paidAt).toLocaleString('en-MY') : '', formatPaymentMethod(o.paymentMethod),
+        o.customerName, o.customerEmail, o.customerPhone,
+        o.items.map(i => `${i.quantity} x ${i.name} @ ${i.unitPrice.toFixed(2)}`).join('; '),
+        o.subtotal.toFixed(2), o.discount.toFixed(2), o.tax.toFixed(2), o.total.toFixed(2),
+        o.platformFee != null ? o.platformFee.toFixed(2) : '', o.refundAmount != null ? o.refundAmount.toFixed(2) : '', o.paymentIntentId,
+      ]);
+      const sum = (f: (o: typeof orders[number]) => number) => orders.reduce((a, o) => a + Math.round(f(o) * 100), 0) / 100;
+      const summary = [`Total RM ${sum(o => o.total).toFixed(2)}  |  Tax RM ${sum(o => o.tax).toFixed(2)}  |  Commission RM ${sum(o => o.platformFee ?? 0).toFixed(2)}`];
+      if (format === 'csv') downloadCsv('transactions', header, data);
+      else downloadPdfTable('transactions', checked.size ? 'Selected transaction records' : 'All transaction records',
+        header.filter((_, i) => i !== 16 && i !== 8), data.map(r => r.filter((_, i) => i !== 16 && i !== 8)),
+        [3, 3, 2, 1.6, 3, 1.6, 2.4, 3.8, 5.5, 1.6, 1.4, 1.2, 1.6, 1.6, 1.4], summary);
+      push('success', `Exported ${orders.length} transaction(s).`);
     } catch (e) {push('error',describeOrdersError(e));}
     finally {setExporting(false);}
   }
@@ -336,11 +347,9 @@ export function OrdersPage({ query }: { query: string }) {
       </div>
 
       <div className="toolbar">
-        <button className="btn btn-secondary" disabled={!checked.size} onClick={()=>setPayoutIds([...checked])}>Receive selected commissions</button>
-        <select aria-label="Transaction export scope" value={scope} onChange={e=>setScope(e.target.value as 'all'|'selected')}>
-          <option value="selected">Selected transactions ({checked.size})</option><option value="all">All transactions</option>
-        </select>
-        {(['pdf','csv'] as const).map(f=><button key={f} className="btn btn-secondary" disabled={exporting || (scope==='selected' && !checked.size)} onClick={()=>downloadRecords(f)}>Export {f.toUpperCase()}</button>)}
+        <span>{checked.size ? `${checked.size} selected` : 'Nothing selected: export includes all orders'}</span>
+        {checked.size > 0 && <button className="btn btn-ghost btn-sm" onClick={()=>setChecked(new Set())}>Clear selection</button>}
+        {(['csv','pdf'] as const).map(f=><button key={f} className="btn btn-secondary" disabled={exporting} onClick={()=>downloadRecords(f)}>{exporting ? 'Exporting...' : `Export ${checked.size ? 'selected' : 'all'} (${f.toUpperCase()})`}</button>)}
       </div>
       <section className="panel">
         <DataTable
@@ -377,10 +386,6 @@ export function OrdersPage({ query }: { query: string }) {
         </div>
       </section>
 
-      {payoutIds && <CommissionPayoutModal ids={payoutIds} onClose={()=>setPayoutIds(null)} onReceived={(id,status)=>{
-        setPayoutIds(null); setChecked(new Set()); refresh();
-        push(['failed','canceled'].includes(status) ? 'error' : 'success','Stripe test payout '+status+' ('+id+').');
-      }}/>}
       {selected && (
         <Modal
           title={selected.orderNumber || selected.orderId}
@@ -479,17 +484,7 @@ export function OrdersPage({ query }: { query: string }) {
                 <div>
                   <strong>Software house commission</strong>
                   <p>{formatPrice(selected.subtotal - selected.discount)} &times; {Number((selected.commissionRate * 100).toFixed(2))}% = RM {selected.platformFee.toFixed(2)}</p>
-                  {selected.commissionTransferId ? <p>{selected.commissionReversalId ? 'Reversed' : 'Received in test account'} &middot; {selected.commissionTransferId}</p> :
-                    selected.paymentStatus === 'paid' && selected.status !== 'cancelled' && selected.platformFee > 0 ?
-                    <button className="btn btn-secondary" disabled={claiming} onClick={async()=>{
-                      setClaiming(true);
-                      try {const {order} = await ordersApi.claim(selected.orderId); setSelected(current=>current?.orderId === order.orderId ? order : current); push('success','Test commission received.');}
-                      catch(e){push('error',describeOrdersError(e));} finally {setClaiming(false);}
-                    }}>{claiming ? 'Crediting...' : 'Credit test Stripe balance'}</button> : <span>No commission available to receive</span>}
-                  {selected.commissionPayoutId && <p>Card payout {selected.commissionPayoutStatus} &middot; {selected.commissionPayoutId}</p>}
-                  {selected.paymentStatus === 'paid' && selected.status !== 'cancelled' &&
-                    !['paid','pending','in_transit'].includes(selected.commissionPayoutStatus || '') &&
-                    <button className="btn btn-primary" onClick={()=>{setPayoutIds([selected.orderId]);setSelected(null);}}>Receive on test debit card</button>}
+                  <p>{selected.status === 'collected' ? 'Withdrawable from the Commission page.' : selected.status === 'cancelled' ? 'No commission: order cancelled.' : 'Becomes withdrawable once the buyer collects.'}</p>
                 </div>
               )}
               {selected.tax > 0 && (

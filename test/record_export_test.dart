@@ -29,7 +29,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text(label));
       await tester.pump();
-      await tester.tap(find.text('CSV'));
+      await tester.tap(find.text('Save CSV'));
       await tester.pumpAndSettle();
     }
     expect(emitted, ['B', 'A', 'B']);

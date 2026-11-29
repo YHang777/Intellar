@@ -153,7 +153,6 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       if (user != null && user.isSupplier && (loc == '/supplier/products/new' ||
           loc == '/supplier/products/bulk-upload' ||
           (loc.startsWith('/supplier/products/') && loc.endsWith('/edit')))) {
-        if (!user.isVerified) return '/supplier/verification';
         try {
           final application = await ref.read(myVerificationApplicationProvider.future);
           if (application?.status != 'approved') return '/supplier/verification';

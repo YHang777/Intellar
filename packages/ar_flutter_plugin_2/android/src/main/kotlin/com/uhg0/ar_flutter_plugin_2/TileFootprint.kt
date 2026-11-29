@@ -16,9 +16,10 @@ internal data class TileFootprint(
         (size.width * abs(cos(axis - yaw)) + size.depth * abs(sin(axis - yaw))) / 2
 
     fun overlaps(other: TileFootprint): Boolean {
-        val tolerance = 0.002
-        if (baseY >= other.baseY + other.size.verticalSpan - tolerance ||
-            other.baseY >= baseY + size.verticalSpan - tolerance) return false
+        val tolerance = 0.03
+        val verticalTolerance = 0.002
+        if (baseY >= other.baseY + other.size.verticalSpan - verticalTolerance ||
+            other.baseY >= baseY + size.verticalSpan - verticalTolerance) return false
 
         val axes = doubleArrayOf(yaw, yaw + Math.PI / 2, other.yaw, other.yaw + Math.PI / 2)
         return axes.none { axis ->

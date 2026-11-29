@@ -9,7 +9,13 @@ import { ApiError } from '../lib/errors';
  * req.params with the typed, stripped result before the handler runs.
  * Failures become a 400 with per-field details.
  */
-function run(schema: ZodSchema, value: unknown, where: string, next: NextFunction): void {
+function run(
+  schema: ZodSchema,
+  value: unknown,
+  where: string,
+  next: NextFunction,
+  apply?: (parsed: unknown) => void
+): void {
   const result = schema.safeParse(value);
   if (!result.success) {
     next(
@@ -22,6 +28,7 @@ function run(schema: ZodSchema, value: unknown, where: string, next: NextFunctio
     );
     return;
   }
+  apply?.(result.data);
   next();
 }
 
@@ -29,7 +36,9 @@ export const validateBody = (schema: ZodSchema) => (req: Request, _res: Response
   run(schema, req.body ?? {}, 'body', next);
 
 export const validateQuery = (schema: ZodSchema) => (req: Request, _res: Response, next: NextFunction) =>
-  run(schema, req.query ?? {}, 'query', next);
+  run(schema, req.query ?? {}, 'query', next, (parsed) => {
+    Object.defineProperty(req, 'query', { value: parsed, writable: true, configurable: true, enumerable: true });
+  });
 
 export const validateParams = (schema: ZodSchema) => (req: Request, _res: Response, next: NextFunction) =>
   run(schema, req.params ?? {}, 'path', next);

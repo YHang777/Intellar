@@ -83,6 +83,28 @@ class ARAnchorManager {
     _channel.invokeMethod<String>('removeAnchor', {'name': anchor.name});
   }
 
+  Future<int> anchorMapQuality(ARAnchor anchor) async {
+    try {
+      return await _channel.invokeMethod<int>('anchorMapQuality', {'name': anchor.name}) ?? -1;
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  Future<String> hostAnchorForDays(ARAnchor anchor, {int days = 365}) async {
+    final id = await _channel.invokeMethod<String>(
+        'hostAnchorForDays', {'name': anchor.name, 'days': days});
+    if (id == null || id.isEmpty) throw StateError('HOSTING_FAILED');
+    return id;
+  }
+
+  Future<List<double>> resolveAnchorPose(String cloudAnchorId) async {
+    final pose = await _channel.invokeMethod<List<dynamic>>(
+        'resolveAnchorPose', {'cloudAnchorId': cloudAnchorId});
+    if (pose == null || pose.length != 16) throw StateError('RESOLVE_FAILED');
+    return [for (final v in pose) (v as num).toDouble()];
+  }
+
   Future<bool?> uploadAnchor(ARAnchor anchor) async {
     try {
       final response =

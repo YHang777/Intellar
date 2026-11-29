@@ -8,6 +8,7 @@ import { defaultProductFlagsDeps } from '../services/product-flags.service';
 import { createProductsRouter } from './products.routes';
 import { defaultProductsDeps } from '../services/products.service';
 import { createOrdersRouter } from './orders.routes';
+import { commissionRouter } from './commission.routes';
 import { defaultOrdersDeps } from '../services/orders.service';
 import { createSettingsRouter } from './settings.routes';
 import { defaultSettingsDeps } from '../services/settings.service';
@@ -46,6 +47,7 @@ apiRouter.use('/products', createProductFlagsRouter(defaultProductFlagsDeps()));
 apiRouter.use('/products', createProductsRouter(defaultProductsDeps()));
 // Order list/detail/status — authenticate + requireAdmin applied inside.
 apiRouter.use('/orders', createOrdersRouter(defaultOrdersDeps()));
+apiRouter.use('/commission', commissionRouter);
 // Marketplace-wide settings (tax rate) — authenticate + requireAdmin applied inside.
 apiRouter.use('/settings', createSettingsRouter(defaultSettingsDeps()));
 // Customer checkout / payments (Stripe PaymentIntent + verify/abandon/cancel)

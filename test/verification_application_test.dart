@@ -219,8 +219,8 @@ void main() {
     VerificationApplication app(String status) => VerificationApplication(
         uid: 'u1', email: 's@example.com', status: status);
 
-    test('no application on file → profile status (legacy accounts)', () {
-      expect(resolveVerificationStatus('verified', null), 'verified');
+    test('no IC application on file → never verified', () {
+      expect(resolveVerificationStatus('verified', null), 'none');
       expect(resolveVerificationStatus('none', null), 'none');
     });
 
@@ -241,9 +241,9 @@ void main() {
           'rejected');
     });
 
-    test('a stored approval is never downgraded by a lagging document', () {
+    test('a profile flag alone never counts while the IC is still under review', () {
       expect(resolveVerificationStatus('verified', app('pending')),
-          'verified');
+          'pending');
     });
   });
 }

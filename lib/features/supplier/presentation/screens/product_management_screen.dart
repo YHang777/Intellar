@@ -11,6 +11,7 @@ import '../../../../core/utils/user_errors.dart';
 import '../../../../models/product.dart';
 import '../../../../services/model_generation/generation_decider.dart';
 import '../../../../services/model_generation/model_generation_trigger.dart';
+import '../../../../services/verification/verification_application_model.dart';
 import '../../../../shared/widgets/app_feedback.dart';
 import '../../../../shared/widgets/confirm_dialog.dart';
 import '../../../../shared/widgets/empty_state.dart';
@@ -48,7 +49,46 @@ class _ProductManagementScreenState
 
   // ── Navigation ─────────────────────────────────────────────────────────
 
-  void _goNew() => context.pushNamed(RouteNames.supplierProductNew);
+  void _goNew() {
+    final user = ref.read(currentUserProvider);
+    final application =
+        ref.read(myVerificationApplicationProvider).valueOrNull;
+    final status = user == null
+        ? 'none'
+        : resolveVerificationStatus(user.verificationStatus, application);
+    if (status == 'verified') {
+      context.pushNamed(RouteNames.supplierProductNew);
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('Verify your IC first'),
+        content: Text(switch (status) {
+          'pending' =>
+            'Your IC is being reviewed. You can list products once an admin approves it.',
+          'rejected' =>
+            'Your IC was not approved. Submit it again to start listing products.',
+          _ =>
+            'Upload the front and back of your IC. You can list products once an admin approves it.',
+        }),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('Not now'),
+          ),
+          if (status != 'pending')
+            FilledButton(
+              onPressed: () {
+                Navigator.pop(dialog);
+                context.pushNamed(RouteNames.supplierVerification);
+              },
+              child: const Text('Upload IC'),
+            ),
+        ],
+      ),
+    );
+  }
 
   void _goEdit(Product p) => context.pushNamed(
         RouteNames.supplierProductEdit,
