@@ -47,13 +47,13 @@ const documentParams = z.object({
 });
 
 const listQuery = z.object({
-  status: z.enum(['pending', 'approved', 'rejected', 'all']).default('pending'),
+  status: z.enum(['pending', 'approved', 'rejected', 'reupload', 'all']).default('pending'),
   limit: z.coerce.number().int().min(1).max(200).default(100),
   offset: z.coerce.number().int().min(0).default(0),
 });
 
 const decisionBody = z.object({
-  status: z.enum(['approved', 'rejected']),
+  status: z.enum(['approved', 'rejected', 'reupload']),
   reviewNote: z.string().max(2000, 'Review notes are capped at 2000 characters.').optional(),
 });
 

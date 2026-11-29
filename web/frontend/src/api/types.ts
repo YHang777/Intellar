@@ -2,7 +2,7 @@
  * mirrors the Flutter app's Firestore schema. */
 
 export type UserRole = 'homeowner' | 'supplier' | 'unknown';
-export type VerificationStatus = 'verified' | 'pending' | 'rejected';
+export type VerificationStatus = 'verified' | 'pending' | 'rejected' | 'reupload' | 'none';
 
 export interface AdminUserRow {
   uid: string;
@@ -103,7 +103,7 @@ export type PasswordResetResponse =
  * `GET /verification/applications/:uid/documents/:docId` with the bearer
  * token (Storage itself denies all client reads of `verification/**`).
  */
-export type ApplicationStatus = 'pending' | 'approved' | 'rejected';
+export type ApplicationStatus = 'pending' | 'approved' | 'rejected' | 'reupload';
 export type ApplicationFilter = ApplicationStatus | 'all';
 export type VerificationDocumentKind = 'ic_front' | 'ic_back' | 'supporting';
 
@@ -147,7 +147,7 @@ export interface VerificationListResult {
 
 export interface ReviewDecisionResult {
   application: VerificationApplication;
-  verificationStatus: 'verified' | 'rejected';
+  verificationStatus: 'verified' | 'rejected' | 'reupload';
   productsSynced: number;
 }
 

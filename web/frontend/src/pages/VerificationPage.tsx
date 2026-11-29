@@ -51,7 +51,7 @@ function describeVerificationError(err: unknown): string {
     case 'DOCUMENT_NOT_FOUND':
       return 'Document not found.';
     case 'STORAGE_OBJECT_MISSING':
-      return 'File missing from storage. Ask the supplier to re-upload.';
+      return 'This file never finished uploading. Use Ask to re-upload.';
     case 'INVALID_DOCUMENT_PATH':
       return 'Unexpected file location. Check the upload.';
     case 'STORAGE_READ_ERROR':
@@ -105,6 +105,7 @@ function orderDocuments(docs: VerificationDocument[]): VerificationDocument[] {
 const FILTER_CHIPS: { value: ApplicationFilter; label: string }[] = [
   { value: 'pending', label: 'Pending' },
   { value: 'approved', label: 'Approved' },
+  { value: 'reupload', label: 'Re-upload asked' },
   { value: 'rejected', label: 'Rejected' },
   { value: 'all', label: 'All' },
 ];
@@ -156,7 +157,7 @@ export function VerificationPage({ query = '' }: Props) {
   /* ── Decisions ── */
   const [note, setNote] = useState('');
   const [rejectAttempted, setRejectAttempted] = useState(false);
-  const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
+  const [busy, setBusy] = useState<'approve' | 'reject' | 'reupload' | null>(null);
   const [confirmReject, setConfirmReject] = useState(false);
 
   /* ── Enlarged viewer ── */
@@ -284,21 +285,21 @@ export function VerificationPage({ query = '' }: Props) {
   }, [selectedUid]);
 
   /* ── Approve / reject ─────────────────────────────────────────────────── */
-  const decide = async (status: 'approved' | 'rejected') => {
+  const decide = async (status: 'approved' | 'rejected' | 'reupload') => {
     if (!selectedUid || busy) return;
     const trimmed = note.trim();
-    if (status === 'rejected' && !trimmed) {
+    if (status !== 'approved' && !trimmed) {
       setRejectAttempted(true);
       return;
     }
-    setBusy(status === 'approved' ? 'approve' : 'reject');
+    setBusy(status === 'approved' ? 'approve' : status === 'rejected' ? 'reject' : 'reupload');
     try {
       const result = await verificationApi.decide(selectedUid, status, trimmed || undefined);
       push(
         'success',
         `${result.application.businessName || result.application.email} ${
-          status === 'approved' ? 'approved' : 'rejected'
-        } → ${result.verificationStatus}` +
+          status === 'approved' ? 'approved' : status === 'rejected' ? 'rejected' : 'asked to upload the IC again'
+        }` +
           (result.productsSynced
             ? ` · ${result.productsSynced} listing${result.productsSynced === 1 ? '' : 's'} synced`
             : '')
@@ -408,8 +409,10 @@ export function VerificationPage({ query = '' }: Props) {
     setSort((prev) => (prev?.key === key ? (prev.dir === 'asc' ? { key, dir: 'desc' } : null) : { key, dir: 'asc' }));
   };
 
+  const filesBroken = !!detail && detail.documents.some((d) => d.kind !== 'supporting' && !!previews[`${detail.uid}:${d.id}`]?.error);
+
   const noteError =
-    rejectAttempted && !note.trim() ? 'A note is required when rejecting.' : null;
+    rejectAttempted && !note.trim() ? 'Write a note so the seller knows what to fix.' : null;
 
   const emptyMessage = debouncedQuery
     ? 'No matches.'
@@ -635,7 +638,7 @@ export function VerificationPage({ query = '' }: Props) {
                         aria-describedby={noteError ? 'review-note-error' : 'review-note-hint'}
                       />
                       <span className="field-hint" id="review-note-hint">
-                        Required when rejecting. Optional when approving.
+                        Required for Reject and Ask to re-upload. The seller sees it in the app.
                       </span>
                       {noteError && (
                         <span className="field-error" id="review-note-error" role="alert">
@@ -658,6 +661,22 @@ export function VerificationPage({ query = '' }: Props) {
               </button>
               <span className="drawer-footer-spacer" />
               <button
+                className="btn btn-secondary"
+                onClick={() => void decide('reupload')}
+                disabled={!detail || busy !== null}
+                aria-busy={busy === 'reupload'}
+                title="The seller keeps their application and sends new IC photos"
+              >
+                {busy === 'reupload' ? (
+                  <>
+                    <span className="spinner spinner-inline" />
+                    Sending…
+                  </>
+                ) : (
+                  'Ask to re-upload'
+                )}
+              </button>
+              <button
                 className="btn btn-danger"
                 onClick={onRejectClick}
                 disabled={!detail || busy !== null}
@@ -675,7 +694,8 @@ export function VerificationPage({ query = '' }: Props) {
               <button
                 className="btn btn-primary"
                 onClick={() => void decide('approved')}
-                disabled={!detail || busy !== null}
+                disabled={!detail || busy !== null || filesBroken}
+                title={filesBroken ? 'An IC file cannot be opened. Ask the seller to re-upload.' : undefined}
                 aria-busy={busy === 'approve'}
               >
                 {busy === 'approve' ? (

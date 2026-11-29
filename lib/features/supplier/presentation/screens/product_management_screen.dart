@@ -69,6 +69,8 @@ class _ProductManagementScreenState
             'Your IC is being reviewed. You can list products once an admin approves it.',
           'rejected' =>
             'Your IC was not approved. Submit it again to start listing products.',
+          'reupload' =>
+            'The admin asked you to upload your IC again. Send new photos to start listing products.',
           _ =>
             'Upload the front and back of your IC. You can list products once an admin approves it.',
         }),

@@ -4,6 +4,8 @@ const STATUS_LABEL: Record<string, string> = {
   verified: 'Verified',
   pending: 'Pending',
   rejected: 'Rejected',
+  reupload: 'Re-upload asked',
+  none: 'Not verified',
   unknown: 'No profile',
 };
 
@@ -42,11 +44,12 @@ const APPLICATION_LABEL: Record<ApplicationStatus, string> = {
   pending: 'Pending',
   approved: 'Approved',
   rejected: 'Rejected',
+  reupload: 'Re-upload asked',
 };
 
 /** Pill for verification_applications/{uid}.status. */
 export function ApplicationStatusBadge({ status }: { status: ApplicationStatus }) {
-  const tone = status === 'approved' ? 'verified' : status === 'rejected' ? 'rejected' : 'pending';
+  const tone = status === 'approved' ? 'verified' : status;
   return <span className={`badge badge-status-${tone}`}>{APPLICATION_LABEL[status]}</span>;
 }
 

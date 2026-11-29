@@ -246,4 +246,13 @@ void main() {
           'pending');
     });
   });
+
+  test('asked to re-upload: the seller may submit again and is never verified', () {
+    expect(maySubmitVerificationApplication('reupload'), isTrue);
+    expect(
+        resolveVerificationStatus(
+            'reupload',
+            VerificationApplication(uid: 'u1', email: 's@example.com', status: 'reupload')),
+        'reupload');
+  });
 }

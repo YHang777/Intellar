@@ -1085,6 +1085,12 @@ code,
   color: var(--danger-text);
 }
 
+.badge-status-reupload {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.badge-status-none,
 .badge-status-unknown {
   background: var(--surface-muted);
   color: var(--text-muted);

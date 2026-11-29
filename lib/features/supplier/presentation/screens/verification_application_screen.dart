@@ -244,8 +244,8 @@ class _VerificationApplicationScreenState
         else if (status == 'verified')
           _verifiedState()
         else ...[
-          if (status == 'rejected') ...[
-            _rejectedBanner(application),
+          if (status == 'rejected' || status == 'reupload') ...[
+            _rejectedBanner(application, reupload: status == 'reupload'),
             const SizedBox(height: 12),
           ],
           _form(user),
@@ -256,8 +256,54 @@ class _VerificationApplicationScreenState
 
   // ── States ─────────────────────────────────────────────────────────────
 
-  Widget _rejectedBanner(VerificationApplication? application) {
+  Widget _rejectedBanner(VerificationApplication? application,
+      {bool reupload = false}) {
     final note = (application?.reviewNote ?? '').trim();
+    if (reupload) {
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: AppColors.warning.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppColors.warning.withValues(alpha: 0.4)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.upload_file_outlined, color: AppColors.warning, size: 20),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'The admin asked you to upload your IC again',
+                    style: GoogleFonts.poppins(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary,
+                        height: 1.4),
+                  ),
+                  if (note.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text('Note: $note',
+                        style: GoogleFonts.poppins(
+                            fontSize: 13, color: AppColors.textPrimary, height: 1.4)),
+                  ],
+                  const SizedBox(height: 4),
+                  Text(
+                    'Take clear photos of the front and back below and submit again.',
+                    style: GoogleFonts.poppins(
+                        fontSize: 12, color: AppColors.textSecondary, height: 1.4),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(14),

@@ -55,7 +55,7 @@ function asString(value: unknown, fallback = ''): string {
 }
 
 function normalizeStatus(raw: unknown): ApplicationStatus {
-  return raw === 'approved' || raw === 'rejected' ? raw : 'pending';
+  return raw === 'approved' || raw === 'rejected' || raw === 'reupload' ? raw : 'pending';
 }
 
 function normalizeDocument(raw: unknown): VerificationDocument | null {
@@ -251,7 +251,7 @@ export function documentContentType(document: VerificationDocument): {
 export async function decideApplication(
   uid: string,
   adminUid: string,
-  status: 'approved' | 'rejected',
+  status: 'approved' | 'rejected' | 'reupload',
   reviewNote?: string
 ): Promise<ReviewDecisionResult> {
   const db = fbDb();
@@ -262,7 +262,10 @@ export async function decideApplication(
   }
 
   const note = reviewNote?.trim() ? reviewNote.trim() : null;
-  const verificationStatus = status === 'approved' ? 'verified' : 'rejected';
+  if (status !== 'approved' && !note) {
+    throw new ApiError(400, 'NOTE_REQUIRED', 'Write a note so the seller knows what to fix.');
+  }
+  const verificationStatus = status === 'approved' ? 'verified' : status;
 
   if (status === 'approved') {
     const application = normalizeApplication(uid, snap.data() as Record<string, unknown>);

@@ -94,7 +94,7 @@ export const verificationApi = {
     apiBlob(
       `/verification/applications/${encodeURIComponent(uid)}/documents/${encodeURIComponent(docId)}`
     ),
-  decide: (uid: string, status: 'approved' | 'rejected', reviewNote?: string) =>
+  decide: (uid: string, status: 'approved' | 'rejected' | 'reupload', reviewNote?: string) =>
     apiPatch<ReviewDecisionResult>(`/verification/applications/${encodeURIComponent(uid)}`, {
       status,
       ...(reviewNote !== undefined ? { reviewNote } : {}),

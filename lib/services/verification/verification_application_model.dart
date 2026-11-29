@@ -9,7 +9,9 @@ const int kMaxVerificationFileBytes = 10 * 1024 * 1024;
 const int kMaxVerificationSupportingDocs = 5;
 
 bool maySubmitVerificationApplication(String currentStatus) =>
-    currentStatus == 'none' || currentStatus == 'rejected';
+    currentStatus == 'none' ||
+    currentStatus == 'rejected' ||
+    currentStatus == 'reupload';
 
 String resolveVerificationStatus(
   String userStatus,
@@ -22,6 +24,7 @@ String resolveVerificationStatus(
   }
   if (application.status == 'approved') return 'verified';
   if (application.status == 'rejected') return 'rejected';
+  if (application.status == 'reupload') return 'reupload';
   if (application.status == 'pending') return 'pending';
   return userStatus == 'verified' ? 'none' : userStatus;
 }

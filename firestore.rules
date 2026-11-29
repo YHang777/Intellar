@@ -65,7 +65,7 @@ service cloud.firestore {
           request.resource.data.uid == uid && request.resource.data.status == 'pending';
       allow update: if isOwner(uid) &&
           request.resource.data.uid == uid &&
-          resource.data.status == 'rejected' &&
+          resource.data.status in ['rejected', 'reupload'] &&
           request.resource.data.status == 'pending';
       allow delete: if false;
     }

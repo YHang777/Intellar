@@ -104,7 +104,7 @@ function normalizeRole(raw: unknown): UserRole {
 
 function normalizeStatus(raw: unknown): VerificationStatus | 'unknown' {
   const s = typeof raw === 'string' ? raw.toLowerCase() : '';
-  if (s === 'verified' || s === 'pending' || s === 'rejected') return s;
+  if (s === 'verified' || s === 'pending' || s === 'rejected' || s === 'reupload' || s === 'none') return s;
   return 'unknown';
 }
 
@@ -172,7 +172,9 @@ export async function listUsers(query: ListUsersQuery): Promise<ListUsersResult>
   const q = (query.q ?? '').trim().toLowerCase();
   let filtered = rows;
   if (query.role !== 'all') {
-    filtered = filtered.filter((r) => r.role === query.role);
+    filtered = filtered.filter(
+      (r) => r.role === query.role && !(query.role === 'supplier' && r.isAdmin)
+    );
   }
   if (query.status) {
     filtered = filtered.filter((r) => r.verificationStatus === query.status);
@@ -328,7 +330,7 @@ export async function getStats(): Promise<AdminStats> {
     const role = normalizeRole(data.role);
     const status = normalizeStatus(data.verificationStatus);
     if (role === 'homeowner') customers += 1;
-    if (role === 'supplier') {
+    if (role === 'supplier' && !isAdminUser(doc.id, authRecords.get(doc.id))) {
       suppliers += 1;
       if (status === 'pending') pendingSuppliers += 1;
       if (status === 'rejected') rejectedSuppliers += 1;

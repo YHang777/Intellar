@@ -33,6 +33,7 @@ class StatusBadge extends StatelessWidget {
       'verified' => ('Verified', AppColors.success, Icons.check_circle_outline),
       'pending' => ('Pending', AppColors.warning, Icons.schedule),
       'rejected' => ('Rejected', AppColors.error, Icons.cancel_outlined),
+      'reupload' => ('Upload IC again', AppColors.warning, Icons.upload_file_outlined),
       _ => ('Not verified', AppColors.textHint, Icons.outlined_flag),
     };
     return StatusBadge(label: label, color: color, compact: compact, icon: icon);
@@ -42,6 +43,7 @@ class StatusBadge extends StatelessWidget {
         'verified' => 'Verified',
         'pending' => 'Pending',
         'rejected' => 'Rejected',
+        'reupload' => 'Upload IC again',
         _ => 'Not verified',
       };
 

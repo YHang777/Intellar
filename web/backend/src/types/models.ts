@@ -13,7 +13,7 @@
  */
 
 export type UserRole = 'homeowner' | 'supplier' | 'unknown';
-export type VerificationStatus = 'verified' | 'pending' | 'rejected';
+export type VerificationStatus = 'verified' | 'pending' | 'rejected' | 'reupload' | 'none';
 
 export interface AdminUserRow {
   uid: string;
@@ -95,7 +95,7 @@ export interface AdminStats {
  * File bytes live in Storage `verification/{uid}/{documentId}.{ext}` and are
  * admin-only (streamed by the API, never exposed through a public URL).
  */
-export type ApplicationStatus = 'pending' | 'approved' | 'rejected';
+export type ApplicationStatus = 'pending' | 'approved' | 'rejected' | 'reupload';
 export type VerificationDocumentKind = 'ic_front' | 'ic_back' | 'supporting';
 
 export interface VerificationDocument {
@@ -144,7 +144,7 @@ export interface VerificationListResult {
 export interface ReviewDecisionResult {
   application: VerificationApplication;
   /** users/{uid}.verificationStatus after the decision. */
-  verificationStatus: 'verified' | 'rejected';
+  verificationStatus: 'verified' | 'rejected' | 'reupload';
   /** products/{id}.supplier.verificationStatus rows kept in sync. */
   productsSynced: number;
 }

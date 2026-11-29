@@ -416,11 +416,15 @@ class _SupplierDashboardScreenState
     final accent = rejected ? AppColors.error : AppColors.warning;
     final title = switch (status) {
       'rejected' => 'Verification rejected',
+      'reupload' => 'Please upload your IC again',
       'pending' => 'Verification pending',
       _ => 'Get your store verified',
     };
     final subtitle = switch (status) {
       'rejected' => 'Address the feedback and submit a new application.',
+      'reupload' => note.isEmpty
+          ? 'Your IC photos could not be checked. Send new photos to continue.'
+          : 'Admin note: $note',
       'pending' => 'An admin is reviewing your IC and supporting documents. '
           'The badge appears here the moment you are approved.',
       _ => 'Submit your IC and supporting documents — an admin reviews '
@@ -515,7 +519,11 @@ class _SupplierDashboardScreenState
                       ),
                     ),
                     child: Text(
-                      rejected ? 'Re-apply' : 'Apply for verification',
+                      rejected
+                          ? 'Re-apply'
+                          : status == 'reupload'
+                              ? 'Upload IC again'
+                              : 'Apply for verification',
                       style: GoogleFonts.poppins(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,

@@ -90,7 +90,9 @@ class AppUser {
   bool get isVerified => verificationStatus == 'verified';
 
   bool get canSubmitVerification =>
-      verificationStatus == 'none' || verificationStatus == 'rejected';
+      verificationStatus == 'none' ||
+      verificationStatus == 'rejected' ||
+      verificationStatus == 'reupload';
 
   factory AppUser.fromFirestore({
     required String uid,

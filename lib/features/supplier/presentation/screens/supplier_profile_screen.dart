@@ -199,6 +199,20 @@ class _SupplierProfileScreenState
             _verificationButton(label: 'Re-apply'),
           ],
         );
+      case 'reupload':
+        final note = (application?.reviewNote ?? '').trim();
+        return Column(
+          children: [
+            Text(
+              note.isEmpty ? 'Please upload your IC again.' : 'Upload your IC again: $note',
+              textAlign: TextAlign.center,
+              style: GoogleFonts.poppins(
+                  fontSize: 12, color: AppColors.warning, height: 1.4),
+            ),
+            const SizedBox(height: 6),
+            _verificationButton(label: 'Upload IC again'),
+          ],
+        );
       default:
         return _verificationButton(label: 'Apply for verification');
     }
