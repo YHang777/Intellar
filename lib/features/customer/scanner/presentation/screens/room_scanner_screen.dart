@@ -1594,6 +1594,21 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
     }
   }
 
+  // A new design never reuses a saved name, so the Saved list stays readable.
+  String _freshDesignName() {
+    final base = 'My $_roomTypeLabel Design';
+    final taken = {
+      for (final d in ref.read(savedDesignsProvider).valueOrNull ?? const <RoomDesign>[])
+        d.name.trim().toLowerCase(),
+    };
+    if (!taken.contains(base.toLowerCase())) return base;
+    var n = 2;
+    while (taken.contains('$base $n'.toLowerCase())) {
+      n++;
+    }
+    return '$base $n';
+  }
+
   Future<void> _saveDesign() async {
     if (!await requireAccount(context, ref, 'save your designs')) return;
     if (!mounted) return;
@@ -1607,7 +1622,7 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
     }
 
     final nameCtrl = TextEditingController(
-        text: _designName ?? 'My $_roomTypeLabel Design');
+        text: _designName ?? _freshDesignName());
 
     final name = await showDialog<String>(
       context: context,

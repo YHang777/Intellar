@@ -42,7 +42,7 @@ class CartScreen extends ConsumerWidget {
       showAppSnackbar(
         context,
         '${row.live.name} removed',
-        color: AppColors.error,
+        color: AppColors.success,
         duration: const Duration(seconds: 5),
         actionLabel: 'UNDO',
         onAction: () {

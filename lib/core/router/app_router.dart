@@ -97,6 +97,9 @@ String? _pendingSharedLink;
 final appRouterProvider = Provider<GoRouter>((ref) {
   final authRefresh = ref.watch(authRefreshProvider);
 
+  // The app always opens on /login; a returning guest should land back in
+  // the app instead of on the sign-in form.
+  var coldStart = true;
   return GuardedGoRouter(
     initialLocation: _sandbox ? _sandboxRoute : '/login',
     refreshListenable: authRefresh,
@@ -111,6 +114,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 
       final user = authState.whenOrNull(data: (u) => u);
       final isLoggedIn = user != null;
+      final firstResolve = coldStart;
+      coldStart = false;
       final isOnAuthRoute = state.matchedLocation == '/login' ||
           state.matchedLocation == '/register' ||
           state.matchedLocation == '/forgot-password' ||
@@ -150,7 +155,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       }
       // A guest may open sign-in / sign-up on top of what they were doing
       // and come straight back with Back if they change their mind.
-      if (isLoggedIn && isOnAuthRoute && !user.isGuest) {
+      if (isLoggedIn && isOnAuthRoute && (!user.isGuest || firstResolve)) {
         return takePendingLink() ?? home;
       }
       if (user != null && user.isSupplier && (loc == '/supplier/products/new' ||

@@ -33,7 +33,6 @@ import '../../../../../models/product.dart';
 import '../../../../../models/room_design.dart';
 import '../../../../../shared/widgets/app_feedback.dart';
 import '../../../../../shared/widgets/catalog_picker_sheet.dart';
-import '../../../../../shared/widgets/confirm_dialog.dart';
 import '../../../../../shared/widgets/float_button.dart';
 import '../../../../../services/model_generation/model_glb_resolver.dart';
 import '../../data/ar_product_entry.dart';
@@ -254,9 +253,13 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   int get _floorColorArgb => _selection.floorColorArgb;
   int get _wallColorArgb => _selection.wallColorArgb;
 
-  _PendingFinish? _pendingFinish;
+  // Both finishes stay ready; a tap places whichever matches the surface.
+  _PendingFinish? _pendingFloor;
+  _PendingFinish? _pendingWall;
+  bool _editWall = false;
+  int _floorPrepToken = 0;
+  int _wallPrepToken = 0;
 
-  bool _arming = false;
 
   DateTime? _lastNoFinishHintAt;
 
@@ -435,7 +438,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   DateTime? _lastUnlockLogAt;
 
   static const double _furnitureBarHeight = 72;
-  static const double _roomBarHeight = 248;
+  static const double _roomBarHeight = 228;
   double get _bottomBarHeight =>
       _roomMode ? _roomBarHeight : _furnitureBarHeight;
 
@@ -1610,13 +1613,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   }
 
   PlacementType get _reticleIntent {
-    if (_roomMode) {
-      final pending = _pendingFinish;
-      if (pending == null) return PlacementType.any;
-      return pending.kindWord == 'floor'
-          ? PlacementType.floor
-          : PlacementType.wall;
-    }
+    if (_roomMode) return PlacementType.any;
     final entry = _selectedEntry;
     return entry?.isProduct == true
         ? PlacementType.floor
@@ -1633,7 +1630,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     }
     switch (_reticle.status) {
       case ReticleStatus.locked:
-        if (_roomMode && _pendingFinish == null) return 'Choose a finish';
+        if (_roomMode) return 'Tap the floor or a wall';
         final intent = _reticleIntent;
         if (intent == PlacementType.wall) return 'Tap to place on the wall';
         if (intent == PlacementType.floor) return 'Tap to place on the floor';
@@ -1663,7 +1660,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     if (restoring != null) {
       final planes = hits.where((hit) => hit.type == ARHitTestResultType.plane);
       if (planes.isEmpty) {
-        _showMessage('Tap the floor where the first item was.');
+        _showMessage('Tap the floor where the first item was.', color: AppColors.primaryLight);
         return;
       }
       final origin = await _tapOrigin(planes.first);
@@ -1672,7 +1669,8 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     }
     if (hits.isEmpty &&
         _reticleIntent != PlacementType.wall &&
-        _paintedFloorHitAt(_lastTapPx) == null) {
+        _paintedFloorHitAt(_lastTapPx) == null &&
+        (!_roomMode || _paintedWallHitAtTap() == null)) {
       // An empty tap used to return in silence — the user just saw their
       // tap do nothing. Say why (the hint text depends on the intent).
       BootTrace.log('ar-screen: tap 0 plane hits intent=$_reticleIntent');
@@ -1692,21 +1690,24 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       return;
     }
 
-    final pending = _pendingFinish;
-    if (pending != null) {
-      await _placePendingFinish(pending, hits);
-      return;
-    }
     if (_roomMode) {
-      final now = DateTime.now();
-      if (_lastNoFinishHintAt == null ||
-          now.difference(_lastNoFinishHintAt!) > const Duration(seconds: 2)) {
-        _lastNoFinishHintAt = now;
-        _showMessage('Choose a finish and press Place floor or Place wall '
-            'first.',
-            color: AppColors.primaryLight,
-            duration: const Duration(seconds: 2));
+      final wall = _tapIsOnWall(hits);
+      final pending = wall ? _pendingWall : _pendingFloor;
+      BootTrace.log('ar-screen: finish tap surface=${wall ? 'wall' : 'floor'} '
+          'ready=${pending != null}');
+      if (pending == null) {
+        final now = DateTime.now();
+        if (_lastNoFinishHintAt == null ||
+            now.difference(_lastNoFinishHintAt!) > const Duration(seconds: 2)) {
+          _lastNoFinishHintAt = now;
+          _showMessage('Getting the ${wall ? 'wall' : 'floor'} finish ready — '
+              'tap again in a moment.',
+              color: AppColors.primaryLight,
+              duration: const Duration(seconds: 2));
+        }
+        return;
       }
+      await _placePendingFinish(pending, hits);
       return;
     }
 
@@ -2212,130 +2213,90 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
 
   void _selectFloorType(FloorFinishType type) {
     if (type == _selection.floorType) return;
-    setState(() {
-      _selection = _selection.selectFloorType(type);
-      _pendingFinish = null;
-    });
+    setState(() => _selection = _selection.selectFloorType(type));
+    _refreshFinish(wall: false);
   }
 
   void _selectFloorColor(int argb) {
     if (argb == _selection.floorColorArgb) return;
-    setState(() {
-      _selection = _selection.selectFloorColor(argb);
-      _pendingFinish = null;
-    });
+    setState(() => _selection = _selection.selectFloorColor(argb));
+    _refreshFinish(wall: false);
   }
 
   void _selectFloorSize(double sizeM) {
     if (sizeM == _selection.floorSizeM) return;
-    setState(() {
-      _selection = _selection.selectFloorSize(sizeM);
-      _pendingFinish = null;
-    });
+    setState(() => _selection = _selection.selectFloorSize(sizeM));
+    _refreshFinish(wall: false);
   }
 
   void _selectWallType(WallFinishType type) {
     if (type == _selection.wallType) return;
-    setState(() {
-      _selection = _selection.selectWallType(type);
-      _pendingFinish = null;
-    });
+    setState(() => _selection = _selection.selectWallType(type));
+    _refreshFinish(wall: true);
   }
 
   void _selectWallColor(int argb) {
     if (argb == _selection.wallColorArgb) return;
+    setState(() => _selection = _selection.selectWallColor(argb));
+    _refreshFinish(wall: true);
+  }
+
+  void _selectWallSize(double widthM, double heightM) {
+    if (widthM == _panelWidth && heightM == _panelHeight) return;
     setState(() {
-      _selection = _selection.selectWallColor(argb);
-      _pendingFinish = null;
+      _panelWidth = widthM;
+      _panelHeight = heightM;
     });
+    _refreshFinish(wall: true);
   }
 
   void _setRoomMode(bool room) {
     if (room == _roomMode) return;
-    setState(() {
-      _roomMode = room;
-      if (!room) _pendingFinish = null;
-    });
+    setState(() => _roomMode = room);
+    if (room) {
+      if (_pendingFloor == null) _refreshFinish(wall: false);
+      if (_pendingWall == null) _refreshFinish(wall: true);
+    }
   }
 
-  void _cancelPendingFinish() {
-    if (_pendingFinish == null) return;
-    setState(() => _pendingFinish = null);
+  void _refreshFinish({required bool wall}) {
+    setState(() => wall ? _pendingWall = null : _pendingFloor = null);
+    _prepareFinishPlacement(isFloor: !wall);
   }
 
-  Future<void> _armFloorPlacement() =>
-      _prepareFinishPlacement(isFloor: true);
+  // A tap decides floor or wall from the surface it lands on: the nearest
+  // qualifying plane, a painted wall, then the floor.
+  bool _tapIsOnWall(List<ARHitTestResult> hits) {
+    final paintedWall = _paintedWallHitAtTap();
+    final paintedFloor = _paintedFloorHitAt(_lastTapPx);
+    final best = ArPlacementPolicy.chooseAnyHit(
+      [
+        ..._memoryFiltered(hits, PlacementType.any),
+        if (paintedWall != null) paintedWall,
+        if (paintedFloor != null) paintedFloor,
+      ],
+      liveFloorY: _currentLiveFloorY,
+      vouchedFloor: _vouchedFloor,
+      vouchedWall: _vouchedWall,
+      relaxed: _gatesRelaxed,
+    );
+    if (best != null) return !ArPlacementPolicy.isHorizontalPlane(best);
+    return paintedWall != null && paintedFloor == null;
+  }
 
   double _panelWidth = RoomFinishCatalog.wallWidthM;
   double _panelHeight = RoomFinishCatalog.wallHeightM;
 
-  Future<void> _armWallPlacement() async {
-    var width = _panelWidth.toString(), height = _panelHeight.toString();
-    String? error;
-    final dimensions = await showDialog<(double, double)>(
-      context: context,
-      builder:
-          (dialog) => StatefulBuilder(
-            builder:
-                (_, refresh) => AlertDialog(
-                  title: const Text('Wall tile dimensions'),
-                  content: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        TextFormField(
-                          initialValue: width,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Width (m)'),
-                          onChanged: (v) => width = v,
-                        ),
-                        TextFormField(
-                          initialValue: height,
-                          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          decoration: const InputDecoration(labelText: 'Height (m)'),
-                          onChanged: (v) => height = v,
-                        ),
-                        if (error != null) Text(error!),
-                      ],
-                    ),
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(dialog),
-                      child: const Text('Cancel'),
-                    ),
-                    FilledButton(
-                      onPressed: () {
-                        final w = double.tryParse(width), h = double.tryParse(height);
-                        if (w == null ||
-                            h == null ||
-                            !w.isFinite ||
-                            !h.isFinite ||
-                            w < 0.05 ||
-                            h < 0.05 ||
-                            w > 10 ||
-                            h > 10) {
-                          refresh(() => error = 'Enter dimensions between 0.05 and 10 metres.');
-                          return;
-                        }
-                        Navigator.pop(dialog, (w, h));
-                      },
-                      child: const Text('Place tile'),
-                    ),
-                  ],
-                ),
-          ),
-    );
-    if (dimensions == null || !mounted) return;
-    _panelWidth = dimensions.$1;
-    _panelHeight = dimensions.$2;
-    await _prepareFinishPlacement(isFloor: false);
-  }
-
   Future<void> _prepareFinishPlacement({required bool isFloor}) async {
-    if (_arming) return;
     final selection = _selection;
-    setState(() => _arming = true);
+    final panelW = _panelWidth, panelH = _panelHeight;
+    final token = isFloor ? ++_floorPrepToken : ++_wallPrepToken;
+    bool current() =>
+        mounted &&
+        token == (isFloor ? _floorPrepToken : _wallPrepToken) &&
+        selection == _selection &&
+        panelW == _panelWidth &&
+        panelH == _panelHeight;
     try {
       final floorFinish = isFloor
           ? FloorFinish(
@@ -2347,7 +2308,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       final bytes = isFloor
           ? generateFloorGlb(finish: floorFinish!)
           : generateWallGlb(
-              widthM: _panelWidth, heightM: _panelHeight,
+              widthM: panelW, heightM: panelH,
               finish: WallFinish(
                 type: selection.wallType,
                 colorArgb: selection.wallColorArgb,
@@ -2359,7 +2320,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
               '${_hexColor(colorArgb)}_'
               '${_sizeToken(selection.floorSizeM)}m.glb'
           : 'finish_wall_${selection.wallType.name}_'
-              '${_hexColor(colorArgb)}_${_panelWidth}x$_panelHeight.glb';
+              '${_hexColor(colorArgb)}_${panelW}x$panelH.glb';
       final path = await saveGlbToAppDocuments(bytes, fileName: fileName);
 
       final bounds = _glbBounds(bytes);
@@ -2381,9 +2342,8 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       final label = '$colorName $typeLabel '
           '${kindWord[0].toUpperCase()}${kindWord.substring(1)}';
 
-      if (!mounted || !_roomMode || selection != _selection) return;
-      setState(() {
-        _pendingFinish = _PendingFinish(
+      if (!current()) return;
+      final ready = _PendingFinish(
           kindWord: kindWord,
           label: label,
           filePath: path,
@@ -2402,16 +2362,16 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
                   'k': 'wall',
                   'type': selection.wallType.name,
                   'color': selection.wallColorArgb,
-                  'w': _panelWidth,
-                  'h': _panelHeight,
+                  'w': panelW,
+                  'h': panelH,
                 },
-        );
-      });
+      );
+      setState(() => isFloor ? _pendingFloor = ready : _pendingWall = ready);
     } catch (e) {
-      _showMessage('Could not prepare the ${isFloor ? 'floor' : 'wall'} '
-          'finish. Please try again.');
-    } finally {
-      if (mounted) setState(() => _arming = false);
+      if (current()) {
+        _showMessage('Could not prepare the ${isFloor ? 'floor' : 'wall'} '
+            'finish. Please try again.');
+      }
     }
   }
 
@@ -3649,73 +3609,147 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   // ─── Bottom bar (Room mode) — floor / wall finishes ───
 
   Widget _buildRoomBar() {
+    final wall = _editWall;
     return Container(
       height: _roomBarHeight,
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
       decoration: _barDecoration,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildFloorTypeRow(),
-            const SizedBox(height: 2),
-            _buildFloorColorRow(),
-            _buildTypeCaption(
-              '${RoomFinishCatalog.floorLabel(_floorType)} — '
-              '${RoomFinishCatalog.floorDescription(_floorType)}',
-            ),
-            const SizedBox(height: 2),
-            _buildFloorSizeRow(),
-            const SizedBox(height: 4),
-            _buildWallTypeRow(),
-            const SizedBox(height: 2),
-            _buildWallColorRow(),
-            _buildTypeCaption(
-              '${RoomFinishCatalog.wallLabel(_wallType)} — '
-              '${RoomFinishCatalog.wallDescription(_wallType)}',
-            ),
-            const SizedBox(height: 2),
-            _buildFinishHintRow(),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTypeCaption(String text) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 42, top: 2),
-      child: Text(
-        text,
-        style: GoogleFonts.poppins(
-          fontSize: 11,
-          fontStyle: FontStyle.italic,
-          color: Colors.white54,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFloorTypeRow() {
-    return _buildFinishRow(
-      label: 'Floor',
-      children: [
-        for (final type in RoomFinishCatalog.floorTypes.keys) ...[
-          _buildChoiceChip(
-            label: RoomFinishCatalog.floorLabel(type),
-            selected: type == _floorType,
-            onTap: () => _selectFloorType(type),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(children: [
+            Expanded(child: _buildSurfaceSwitch()),
+            const SizedBox(width: 8),
+            _buildUndoFinishButton(),
+          ]),
+          const SizedBox(height: 8),
+          _buildFinishRow(
+            label: 'Finish',
+            children: [
+              if (wall)
+                for (final type in RoomFinishCatalog.wallTypes.keys) ...[
+                  _buildChoiceChip(
+                    label: RoomFinishCatalog.wallLabel(type),
+                    selected: type == _wallType,
+                    onTap: () => _selectWallType(type),
+                  ),
+                  const SizedBox(width: 6),
+                ]
+              else
+                for (final type in RoomFinishCatalog.floorTypes.keys) ...[
+                  _buildChoiceChip(
+                    label: RoomFinishCatalog.floorLabel(type),
+                    selected: type == _floorType,
+                    onTap: () => _selectFloorType(type),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+            ],
           ),
-          const SizedBox(width: 6),
+          const SizedBox(height: 6),
+          _buildColourRow(wall),
+          const SizedBox(height: 6),
+          _buildSizeRow(wall),
+          const Spacer(),
+          _buildFinishSummary(),
         ],
-      ],
+      ),
     );
   }
 
-  Widget _buildFloorColorRow() {
-    final colors = RoomFinishCatalog.colorsForFloor(_floorType);
+  Widget _buildSurfaceSwitch() {
+    Widget seg(String label, IconData icon, bool active, VoidCallback onTap) =>
+        Expanded(
+          child: Semantics(
+            button: true,
+            selected: active,
+            label: 'Edit $label finish',
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                height: 34,
+                decoration: BoxDecoration(
+                  color: active ? AppColors.accent : Colors.transparent,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(icon, size: 15, color: Colors.white),
+                    const SizedBox(width: 6),
+                    Text(label,
+                        style: GoogleFonts.poppins(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(children: [
+        seg('Floor', Icons.grid_on, !_editWall,
+            () => setState(() => _editWall = false)),
+        seg('Wall', Icons.view_agenda_outlined, _editWall,
+            () => setState(() => _editWall = true)),
+      ]),
+    );
+  }
+
+  _PlacedItem? get _lastPlacedFinish {
+    for (final p in _placed.reversed) {
+      final k = p.source['k'];
+      if (k == 'floor' || k == 'wall') return p;
+    }
+    return null;
+  }
+
+  Widget _buildUndoFinishButton() {
+    final last = _lastPlacedFinish;
+    return Semantics(
+      button: true,
+      enabled: last != null,
+      label: 'Undo last tile',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: last == null || _busy ? null : () => _deletePlaced(last),
+        child: Container(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: last == null ? 0.05 : 0.14),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.undo,
+                size: 16, color: last == null ? Colors.white30 : Colors.white),
+            const SizedBox(width: 4),
+            Text('Undo',
+                style: GoogleFonts.poppins(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: last == null ? Colors.white30 : Colors.white)),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildColourRow(bool wall) {
+    final colors = wall
+        ? RoomFinishCatalog.colorsForWall(_wallType)
+        : RoomFinishCatalog.colorsForFloor(_floorType);
+    final selected = wall ? _wallColorArgb : _floorColorArgb;
     return _buildFinishRow(
       label: 'Colour',
       children: [
@@ -3723,100 +3757,179 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
           _buildSwatch(
             c,
             name: RoomFinishCatalog.colorName(c.argb, colors),
-            selected: c.argb == _floorColorArgb,
-            onTap: () => _selectFloorColor(c.argb),
+            selected: c.argb == selected,
+            onTap: () =>
+                wall ? _selectWallColor(c.argb) : _selectFloorColor(c.argb),
           ),
           const SizedBox(width: 6),
         ],
+        const SizedBox(width: 4),
+        Text(RoomFinishCatalog.colorName(selected, colors),
+            style: GoogleFonts.poppins(fontSize: 12, color: Colors.white70)),
       ],
     );
   }
 
-  Widget _buildFloorSizeRow() {
-    return SizedBox(
-      height: 34,
-      child: Row(
-        children: [
-          const SizedBox(width: 42),
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final size
-                      in RoomFinishCatalog.floorSizeOptionsM) ...[
-                    _buildChoiceChip(
-                      label: size < 0 ? 'Custom' : '${size.toStringAsFixed(0)} m',
-                      selected: size < 0
-                          ? !_isPresetFloorSize(_floorSizeM)
-                          : size == _floorSizeM,
-                      onTap: () => size < 0
-                          ? _showCustomFloorSizeDialog()
-                          : _selectFloorSize(size),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                ],
+  static const List<(double, double)> _wallSizePresetsM = [
+    (RoomFinishCatalog.wallWidthM, RoomFinishCatalog.wallHeightM),
+    (1.2, 2.4),
+    (0.6, 1.2),
+    (0.6, 0.6),
+    (0.3, 0.6),
+  ];
+
+  static String _cm(double m) => '${(m * 100).round()}';
+
+  Widget _buildSizeRow(bool wall) {
+    final chips = <Widget>[];
+    var preset = false;
+    if (wall) {
+      for (final (w, h) in _wallSizePresetsM) {
+        final on = (w - _panelWidth).abs() < 0.005 && (h - _panelHeight).abs() < 0.005;
+        preset |= on;
+        chips.add(_buildChoiceChip(
+          label: '${_cm(w)}×${_cm(h)} cm',
+          selected: on,
+          onTap: () => _selectWallSize(w, h),
+        ));
+        chips.add(const SizedBox(width: 6));
+      }
+    } else {
+      for (final size in RoomFinishCatalog.floorSizeOptionsM.where((v) => v > 0)) {
+        final on = (size - _floorSizeM).abs() < 0.005;
+        preset |= on;
+        chips.add(_buildChoiceChip(
+          label: '${size.toStringAsFixed(0)}×${size.toStringAsFixed(0)} m',
+          selected: on,
+          onTap: () => _selectFloorSize(size),
+        ));
+        chips.add(const SizedBox(width: 6));
+      }
+    }
+    chips.add(_buildChoiceChip(
+      label: preset
+          ? 'Custom'
+          : wall
+              ? '${_cm(_panelWidth)}×${_cm(_panelHeight)} cm ✎'
+              : '${_cm(_floorSizeM)}×${_cm(_floorSizeM)} cm ✎',
+      selected: !preset,
+      onTap: () => _showCustomSizeDialog(wall: wall),
+    ));
+    return _buildFinishRow(label: wall ? 'Tile' : 'Area', children: chips);
+  }
+
+  String _finishDescription(bool wall) {
+    if (wall) {
+      final colors = RoomFinishCatalog.colorsForWall(_wallType);
+      return '${RoomFinishCatalog.colorName(_wallColorArgb, colors)} '
+          '${RoomFinishCatalog.wallLabel(_wallType)} · '
+          '${_cm(_panelWidth)}×${_cm(_panelHeight)} cm';
+    }
+    final colors = RoomFinishCatalog.colorsForFloor(_floorType);
+    return '${RoomFinishCatalog.colorName(_floorColorArgb, colors)} '
+        '${RoomFinishCatalog.floorLabel(_floorType)} · '
+        '${_floorSizeM.toStringAsFixed(_floorSizeM == _floorSizeM.roundToDouble() ? 0 : 1)}'
+        '×${_floorSizeM.toStringAsFixed(_floorSizeM == _floorSizeM.roundToDouble() ? 0 : 1)} m';
+  }
+
+  Widget _buildFinishSummary() {
+    Widget line(IconData icon, String where, String what, bool ready) => Row(
+          children: [
+            Icon(icon, size: 14, color: AppColors.accentLight),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text.rich(
+                TextSpan(children: [
+                  TextSpan(
+                      text: '$where  ',
+                      style: const TextStyle(color: Colors.white60)),
+                  TextSpan(
+                      text: ready ? what : '$what (getting ready…)',
+                      style: const TextStyle(
+                          color: Colors.white, fontWeight: FontWeight.w600)),
+                ]),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.poppins(fontSize: 11.5),
               ),
             ),
-          ),
-          const SizedBox(width: 6),
-          _buildPlaceAction(
-            label: 'Place floor',
-            icon: Icons.grid_view,
-            busy: _arming,
-            onTap: _armFloorPlacement,
-          ),
-        ],
-      ),
-    );
+          ],
+        );
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      line(Icons.grid_on, 'Tap the floor →', _finishDescription(false),
+          _pendingFloor != null),
+      const SizedBox(height: 3),
+      line(Icons.view_agenda_outlined, 'Tap a wall →', _finishDescription(true),
+          _pendingWall != null),
+    ]);
   }
 
-  bool _isPresetFloorSize(double size) {
-    for (final preset in RoomFinishCatalog.floorSizeOptionsM) {
-      if (preset > 0 && (preset - size).abs() < 0.01) return true;
-    }
-    return false;
-  }
-
-  Future<void> _showCustomFloorSizeDialog() async {
-    final controller = TextEditingController(
-      text: _isPresetFloorSize(_floorSizeM) ? '' : _floorSizeM.toStringAsFixed(1),
-    );
-    final result = await showDialog<double>(
+  Future<void> _showCustomSizeDialog({required bool wall}) async {
+    final w = TextEditingController(
+        text: _cm(wall ? _panelWidth : _floorSizeM));
+    final h = TextEditingController(text: _cm(wall ? _panelHeight : _floorSizeM));
+    String? error;
+    final result = await showDialog<(double, double)>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Custom Floor Size'),
-        content: TextField(
-          controller: controller,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'Size in meters',
-            hintText: 'e.g. 2.5',
-            suffixText: 'm',
+      builder: (dialog) => StatefulBuilder(
+        builder: (_, refresh) => AlertDialog(
+          title: Text(wall ? 'Wall tile size' : 'Floor area size'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                key: const Key('finish-size-w'),
+                controller: w,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                    labelText: wall ? 'Width' : 'Side length',
+                    suffixText: 'cm'),
+              ),
+              if (wall)
+                TextField(
+                  key: const Key('finish-size-h'),
+                  controller: h,
+                  keyboardType: TextInputType.number,
+                  decoration:
+                      const InputDecoration(labelText: 'Height', suffixText: 'cm'),
+                ),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(error!,
+                      style: const TextStyle(color: AppColors.error)),
+                ),
+            ],
           ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                final cw = double.tryParse(w.text.trim());
+                final ch = wall ? double.tryParse(h.text.trim()) : cw;
+                final (min, max) = wall ? (5.0, 1000.0) : (50.0, 1000.0);
+                if (cw == null || ch == null || cw < min || ch < min ||
+                    cw > max || ch > max) {
+                  refresh(() => error =
+                      'Enter a size from ${min.round()} to ${max.round()} cm.');
+                  return;
+                }
+                Navigator.pop(dialog, (cw / 100, ch / 100));
+              },
+              child: const Text('Use size'),
+            ),
+          ],
         ),
-        actionsAlignment: MainAxisAlignment.center,
-        actions: [
-          ConfirmDialogActions(
-            confirmLabel: 'Apply',
-            onCancel: () => Navigator.pop(ctx),
-            onConfirm: () {
-              final value = double.tryParse(controller.text);
-              if (value != null && value > 0 && value <= 20) {
-                Navigator.pop(ctx, value);
-              } else {
-                showAppSnackbar(ctx,
-                    'Enter a size between 0.1 and 20 meters', isError: true);
-              }
-            },
-          ),
-        ],
       ),
     );
-    if (result != null && mounted) {
-      _selectFloorSize(result);
+    if (result == null || !mounted) return;
+    if (wall) {
+      _selectWallSize(result.$1, result.$2);
+    } else {
+      _selectFloorSize(result.$1);
     }
   }
 
@@ -4014,7 +4127,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     if (_busy || _placed.isEmpty) return;
     final uid = _accountUid;
     if (uid == null) {
-      _showMessage('Sign in to save AR sessions to your account.');
+      _showMessage('Sign in to save AR sessions to your account.', color: AppColors.primaryLight);
       return;
     }
     final opened = _openedSession;
@@ -4122,6 +4235,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
               : walls.length >= 2
                   ? 'Saved. It will line up with the walls when you open it here again.'
                   : 'Saved. Scan the walls next time, or tap the floor to place it.',
+          color: AppColors.success,
           duration: const Duration(seconds: 5));
     } catch (e) {
       BootTrace.log('ar-screen: save session failed: $e');
@@ -4136,7 +4250,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   Future<void> _openSessions() async {
     final uid = _accountUid;
     if (uid == null) {
-      _showMessage('Sign in to see your saved AR sessions.');
+      _showMessage('Sign in to see your saved AR sessions.', color: AppColors.primaryLight);
       return;
     }
     final store = ArSessionStore(uid);
@@ -4149,7 +4263,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     }
     if (!mounted) return;
     if (sessions.isEmpty) {
-      _showMessage('No saved AR sessions yet. Place items, then use Save AR session.');
+      _showMessage('No saved AR sessions yet. Place items, then use Save AR session.', color: AppColors.primaryLight);
       return;
     }
     final picked = await showModalBottomSheet<ArSavedSession>(
@@ -4314,7 +4428,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   Future<Matrix4?> _tapOrigin(ARHitTestResult hit) async {
     final yaw = await _cameraYaw();
     if (yaw == null) {
-      _showMessage('Keep the camera tracking and tap again.');
+      _showMessage('Keep the camera tracking and tap again.', color: AppColors.primaryLight);
       return null;
     }
     final offset = _sessionToRestore?.cameraYawOffset ?? 0;
@@ -4443,7 +4557,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
               ? 'Could not place this session. Try again.'
               : 'Restored ${added.length} item${added.length == 1 ? '' : 's'} using $via'
                   '${missing > 0 ? ' ($missing could not load)' : ''}.',
-          color: added.isEmpty ? AppColors.warning : AppColors.accent,
+          color: added.isEmpty ? AppColors.warning : AppColors.success,
           duration: const Duration(seconds: 5));
     } finally {
       _busy = false;
@@ -4478,46 +4592,6 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     }
   }
 
-  Widget _buildWallTypeRow() {
-    return _buildFinishRow(
-      label: 'Wall',
-      children: [
-        for (final type in RoomFinishCatalog.wallTypes.keys) ...[
-          _buildChoiceChip(
-            label: RoomFinishCatalog.wallLabel(type),
-            selected: type == _wallType,
-            onTap: () => _selectWallType(type),
-          ),
-          const SizedBox(width: 6),
-        ],
-      ],
-      trailing: _buildPlaceAction(
-        label: 'Place wall',
-        icon: Icons.view_agenda_outlined,
-        busy: _arming,
-        onTap: _armWallPlacement,
-      ),
-    );
-  }
-
-  Widget _buildWallColorRow() {
-    final colors = RoomFinishCatalog.colorsForWall(_wallType);
-    return _buildFinishRow(
-      label: 'Colour',
-      children: [
-        for (final c in colors) ...[
-          _buildSwatch(
-            c,
-            name: RoomFinishCatalog.colorName(c.argb, colors),
-            selected: c.argb == _wallColorArgb,
-            onTap: () => _selectWallColor(c.argb),
-          ),
-          const SizedBox(width: 6),
-        ],
-      ],
-    );
-  }
-
   Widget _buildFinishRow({
     required String label,
     required List<Widget> children,
@@ -4533,7 +4607,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       height: 32,
       child: Row(
         children: [
-          SizedBox(width: 36, child: Text(label, style: style)),
+          SizedBox(width: 50, child: Text(label, style: style, maxLines: 1, softWrap: false)),
           const SizedBox(width: 6),
           Expanded(
             child: SingleChildScrollView(
@@ -4628,152 +4702,14 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     return Tooltip(message: name, child: circle);
   }
 
-  Widget _buildPlaceAction({
-    required String label,
-    required IconData icon,
-    required bool busy,
-    required VoidCallback onTap,
-  }) {
-    return Semantics(
-      button: true,
-      enabled: !busy,
-      label: busy ? '$label — generating 3D model' : label,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: busy ? null : onTap,
-        child: Container(
-          height: 32,
-          padding: const EdgeInsets.symmetric(horizontal: 11),
-          decoration: BoxDecoration(
-            color: AppColors.accent,
-            borderRadius: BorderRadius.circular(13),
-          ),
-          child: Center(
-            child: busy
-                ? const SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2, color: Colors.white),
-                  )
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(icon, size: 12, color: Colors.white),
-                      const SizedBox(width: 4),
-                      Text(
-                        label,
-                        style: GoogleFonts.poppins(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFinishHintRow() {
-    final pending = _pendingFinish;
-    final hintStyle = GoogleFonts.poppins(
-      fontSize: 11,
-      color: Colors.white60,
-      height: 1.35,
-    );
-    if (pending == null) {
-      return Container(
-        constraints: const BoxConstraints(minHeight: 30),
-        alignment: Alignment.centerLeft,
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Text(
-          'Choose a finish and press Place floor or Place wall, then tap a '
-          'detected surface. Tap a placed item to remove it.',
-          style: hintStyle,
-        ),
-      );
-    }
-    return Container(
-      constraints: const BoxConstraints(minHeight: 30),
-      alignment: Alignment.centerLeft,
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        children: [
-          const Icon(Icons.touch_app,
-              size: 13, color: AppColors.accentLight),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(
-              '${pending.label} ready — tap a surface to place it',
-              style: GoogleFonts.poppins(
-                fontSize: 11,
-                color: Colors.white,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          Semantics(
-            button: true,
-            label: 'Done — cancel placing ${pending.kindWord}',
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _cancelPendingFinish,
-              child: Container(
-                height: 32,
-                alignment: Alignment.center,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.white30),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Done',
-                      style: GoogleFonts.poppins(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(width: 3),
-                    const Icon(Icons.close, size: 11, color: Colors.white70),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   String get _hintText {
     if (_arError != null) return 'AR is unavailable — see message above.';
     if (_roomMode) {
-      final pending = _pendingFinish;
-      if (pending != null) {
-        return !_planesFound
-            ? 'Move your phone slowly to detect surfaces, then tap to '
-                'place the ${pending.kindWord}.'
-            : 'Tap where you want the ${pending.kindWord} — '
-                '${pending.label}. Tap again to add more; Done (✕) stops.';
-      }
       if (!_planesFound) {
-        return 'Move your phone slowly to detect surfaces, then choose a '
-            'finish and press Place floor or Place wall.';
+        return 'Move your phone slowly to find the floor and walls.';
       }
-      return _placed.isEmpty
-          ? 'Choose a finish and press Place floor or Place wall, then '
-              'tap a detected surface.'
-          : 'Choose a finish and press Place to add more • '
-              'Tap a placed item to remove it';
+      return 'Tap the floor or a wall to add a tile. Tap a placed tile to '
+          'turn or remove it.';
     }
     final entry = _selectedEntry;
     final name = entry?.name ?? 'furniture';

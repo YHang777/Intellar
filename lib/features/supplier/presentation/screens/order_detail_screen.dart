@@ -190,7 +190,7 @@ class _SupplierOrderDetailScreenState
       await MarketplaceApi().cancelOrder(order.id);
       if (mounted) {
         showAppSnackbar(context, 'Order cancelled — stock has been restored',
-            color: AppColors.error, duration: const Duration(seconds: 3));
+            color: AppColors.success, duration: const Duration(seconds: 3));
       }
     } catch (e) {
       if (mounted) {

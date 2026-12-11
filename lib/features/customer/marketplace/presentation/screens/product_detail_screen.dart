@@ -49,6 +49,8 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
   int _page = 0;
   int _qty = 1;
   bool _descExpanded = false;
+  // Once the gallery scrolls away, text would run under the clock.
+  final ValueNotifier<bool> _pastGallery = ValueNotifier(false);
 
   @override
   void initState() {
@@ -61,6 +63,7 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
   @override
   void dispose() {
     _pageCtrl.dispose();
+    _pastGallery.dispose();
     super.dispose();
   }
 
@@ -189,7 +192,16 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
         focusProduct: product,
         child: Stack(
           children: [
-            CustomScrollView(
+            NotificationListener<ScrollNotification>(
+              onNotification: (n) {
+                if (n.depth == 0 && n.metrics.axis == Axis.vertical) {
+                  final galleryH = MediaQuery.sizeOf(context).width * 3 / 4;
+                  _pastGallery.value = n.metrics.pixels >
+                      galleryH - MediaQuery.paddingOf(context).top - 8;
+                }
+                return false;
+              },
+              child: CustomScrollView(
               slivers: [
                 // ── Gallery ──
                 SliverToBoxAdapter(
@@ -394,6 +406,23 @@ class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
 
                 const SliverPadding(padding: EdgeInsets.only(bottom: 28)),
               ],
+            ),
+            ),
+
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              child: ValueListenableBuilder<bool>(
+                valueListenable: _pastGallery,
+                builder: (_, past, __) => IgnorePointer(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    height: MediaQuery.paddingOf(context).top,
+                    color: past ? AppColors.background : Colors.transparent,
+                  ),
+                ),
+              ),
             ),
 
             // ── Floating controls ──

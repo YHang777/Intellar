@@ -95,7 +95,7 @@ class _SupplierProfileScreenState
             context,
             'Saved, but your listings could not be updated yet. '
             'Save again to retry.',
-            isError: true,
+            color: AppColors.warning,
             duration: const Duration(seconds: 3),
           );
         }

@@ -109,7 +109,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
       final was = prev?.valueOrNull;
       final now = next.valueOrNull;
       if (now != null && (!now.isGuest || was?.uid != now.uid)) {
-        context.go('/home');
+        // A guest who signed in from a prompt goes back to what they were
+        // doing (their unsaved design is still there); anyone else starts
+        // from home.
+        if (isGuest && !now.isGuest && now.isHomeowner && context.canPop()) {
+          context.pop();
+        } else {
+          context.go('/home');
+        }
       }
       next.whenOrNull(error: (e, _) {
         showAppSnackbar(
