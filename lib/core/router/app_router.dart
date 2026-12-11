@@ -55,6 +55,7 @@ import '../../shared/screens/account_required_screen.dart';
 import '../../features/customer/ar/data/furniture_model_library.dart';
 import '../../features/customer/ar/presentation/ar_viewer_args.dart';
 import '../../features/customer/ar/presentation/screens/ar_viewer_screen.dart';
+import '../../features/customer/ar/presentation/screens/shared_ar_session_screen.dart';
 import '../../features/customer/walkthrough/presentation/walkthrough_screen.dart';
 import '../../features/supplier/presentation/screens/order_detail_screen.dart';
 import '../../shared/screens/order_invoice_screen.dart';
@@ -116,7 +117,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           state.matchedLocation == '/verify-email';
 
       if (!isLoggedIn && !isOnAuthRoute) {
-        if (state.matchedLocation.startsWith('/d/')) {
+        if (state.matchedLocation.startsWith('/d/') ||
+            state.matchedLocation.startsWith('/a/')) {
           _pendingSharedLink = state.matchedLocation;
         }
         return '/login';
@@ -305,6 +307,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: '/d/:token',
         pageBuilder: (_, state) => _buildPage(
           SharedDesignScreen(token: state.pathParameters['token'] ?? ''),
+        ),
+      ),
+
+      // ── Shared AR layout link (/a/<token>) → opens in AR ──
+      GoRoute(
+        path: '/a/:token',
+        pageBuilder: (_, state) => _buildPage(
+          SharedArSessionScreen(token: state.pathParameters['token'] ?? ''),
         ),
       ),
 
@@ -642,6 +652,7 @@ Widget _buildArViewer(Object? extra) {
       items: extra.items,
       design: extra.design,
       title: extra.title ?? 'AR Preview',
+      sharedSession: extra.sharedSession,
     );
   }
   if (extra is List<ArFurnitureItem>) return ArViewerScreen(items: extra);

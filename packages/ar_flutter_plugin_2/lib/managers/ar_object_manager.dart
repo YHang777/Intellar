@@ -109,7 +109,10 @@ class ARObjectManager {
     _channel.invokeMethod<void>('init', {});
   }
 
+  String? lastAddError;
+
   Future<bool?> addNode(ARNode node, {ARPlaneAnchor? planeAnchor}) async {
+    lastAddError = null;
     try {
       node.transformNotifier.addListener(() {
         _channel.invokeMethod<void>('transformationChanged', {
@@ -126,6 +129,7 @@ class ARObjectManager {
         return await _channel.invokeMethod<bool>('addNode', node.toMap());
       }
     } on PlatformException catch (e) {
+      lastAddError = e.code;
       return false;
     }
   }

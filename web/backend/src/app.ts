@@ -20,6 +20,7 @@ import { createRoomMaterialRouter } from './routes/room-material.routes';
 import { defaultRoomMaterialDeps } from './services/room-material.service';
 import { createTripoRouter } from './routes/tripo.routes';
 import { createSharedDesignsRouter, createSharedPagesRouter, defaultSharedDesignsDeps } from './routes/shared-designs.routes';
+import { createSharedArRouter, createSharedArPagesRouter, defaultSharedArDeps } from './routes/shared-ar-sessions.routes';
 import { createModelsRouter, defaultModelsDeps } from './routes/models.routes';
 import { createDesignsRouter, defaultDesignsDeps } from './routes/designs.routes';
 import { createProductViewsRouter, defaultProductViewsDeps } from './routes/product-views.routes';
@@ -112,6 +113,8 @@ export function createApp(): express.Express {
   // global cap allows for a busy room.
   app.use('/api/designs', express.json({ limit: '2mb' }));
   app.use('/api/shared-designs', express.json({ limit: '1mb' }));
+  // AR layouts carry a snapshot image as base64.
+  app.use('/api/shared-ar-sessions', express.json({ limit: '2mb' }));
 
   app.use(express.json({ limit: '128kb' }));
 
@@ -134,6 +137,9 @@ export function createApp(): express.Express {
   // Share a design as a link; the viewer page and bundled models are public.
   app.use('/api/shared-designs', createSharedDesignsRouter(defaultSharedDesignsDeps()));
   app.use(createSharedPagesRouter());
+  // Share an AR layout as a link (/a/<token>: snapshot, plan, materials list).
+  app.use('/api/shared-ar-sessions', createSharedArRouter(defaultSharedArDeps()));
+  app.use(createSharedArPagesRouter());
   // Product 3D model uploads (service key; the bucket refuses anon writes).
   app.use('/api/models', createModelsRouter(defaultModelsDeps()));
 

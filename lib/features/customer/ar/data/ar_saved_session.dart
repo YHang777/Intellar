@@ -4,6 +4,30 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'room_shape_match.dart';
 
+// Firestore rejects arrays nested directly in arrays, so inner lists are
+// stored as {'_l': [...]} and unwrapped again on read.
+Object? fsSafe(Object? v, {bool inList = false}) {
+  if (v is Map) {
+    return {for (final e in v.entries) e.key.toString(): fsSafe(e.value)};
+  }
+  if (v is List) {
+    final list = [for (final x in v) fsSafe(x, inList: true)];
+    return inList ? {'_l': list} : list;
+  }
+  return v;
+}
+
+Object? fsRestore(Object? v) {
+  if (v is Map) {
+    if (v.length == 1 && v['_l'] is List) return fsRestore(v['_l']);
+    return <String, dynamic>{
+      for (final e in v.entries) e.key.toString(): fsRestore(e.value)
+    };
+  }
+  if (v is List) return [for (final x in v) fsRestore(x)];
+  return v;
+}
+
 class ArSavedItem {
   const ArSavedItem({
     required this.label,
@@ -55,7 +79,9 @@ class ArSavedSession {
     this.cameraYawOffset,
   });
 
-  factory ArSavedSession.fromJson(String id, Map<String, dynamic> j) {
+  factory ArSavedSession.fromJson(String id, Map<String, dynamic> raw) {
+    final preview = raw['preview'];
+    final j = fsRestore(Map.of(raw)..remove('preview')) as Map<String, dynamic>;
     DateTime? date(Object? v) => v is Timestamp
         ? v.toDate()
         : v is String
@@ -77,7 +103,7 @@ class ArSavedSession {
       cloudAnchorId: j['cloudAnchorId'] as String?,
       cloudAnchorExpiresAt: date(j['cloudAnchorExpiresAt']),
       originAboveFloorM: (j['originAboveFloorM'] as num?)?.toDouble(),
-      preview: j['preview'] is Blob ? (j['preview'] as Blob).bytes : null,
+      preview: preview is Blob ? preview.bytes : null,
       cameraYawOffset: (j['cameraYawOffset'] as num?)?.toDouble(),
     );
   }
@@ -94,11 +120,33 @@ class ArSavedSession {
   final List<int>? preview;
   final double? cameraYawOffset;
 
+  ArSavedSession withId(String newId) => ArSavedSession(
+        id: newId,
+        name: name,
+        createdAt: createdAt,
+        items: items,
+        walls: walls,
+        planeIds: planeIds,
+        cloudAnchorId: cloudAnchorId,
+        cloudAnchorExpiresAt: cloudAnchorExpiresAt,
+        originAboveFloorM: originAboveFloorM,
+        preview: preview,
+        cameraYawOffset: cameraYawOffset,
+      );
+
   bool get cloudAnchorLive =>
       cloudAnchorId != null &&
       (cloudAnchorExpiresAt == null || cloudAnchorExpiresAt!.isAfter(DateTime.now()));
 
   Map<String, dynamic> toJson() => {
+        ...fsSafe(_plainJson()) as Map<String, dynamic>,
+        if (preview != null) 'preview': Blob(Uint8List.fromList(preview!)),
+      };
+
+  // Plain JSON (nested lists kept, no preview) for share links.
+  Map<String, dynamic> toShareJson() => _plainJson();
+
+  Map<String, dynamic> _plainJson() => {
         'name': name,
         'createdAt': createdAt.toUtc().toIso8601String(),
         'items': [for (final i in items) i.toJson()],
@@ -109,7 +157,6 @@ class ArSavedSession {
           'cloudAnchorExpiresAt': cloudAnchorExpiresAt!.toUtc().toIso8601String(),
         if (originAboveFloorM != null) 'originAboveFloorM': originAboveFloorM,
         if (cameraYawOffset != null) 'cameraYawOffset': cameraYawOffset,
-        if (preview != null) 'preview': Blob(Uint8List.fromList(preview!)),
       };
 }
 
@@ -127,8 +174,8 @@ class ArSessionStore {
     return [for (final d in snap.docs) ArSavedSession.fromJson(d.id, d.data())];
   }
 
-  Future<String> save(ArSavedSession session) async {
-    final ref = _col.doc();
+  Future<String> save(ArSavedSession session, {String? overwriteId}) async {
+    final ref = overwriteId == null ? _col.doc() : _col.doc(overwriteId);
     await ref.set(session.toJson());
     return ref.id;
   }

@@ -42,4 +42,39 @@ void main() {
     );
     expect(s.cloudAnchorLive, isFalse);
   });
+
+  test('a saved session holds no array directly inside an array', () {
+    bool nested(Object? v, {bool inList = false}) => v is Map
+        ? v.values.any(nested)
+        : v is List
+            ? inList || v.any((x) => nested(x, inList: true))
+            : false;
+    final s = ArSavedSession(
+      id: 'x', name: 'Room', createdAt: DateTime.utc(2026, 12, 11),
+      items: const [
+        ArSavedItem(label: 'Floor', source: {'k': 'floor'}, node: {
+          'data': {
+            'holes': [
+              [0.1, 0.2],
+              [0.3, 0.4]
+            ]
+          }
+        }, pose: [1, 0, 0, 0], planeId: '7', finish: ['floor', 1.0, 2.0]),
+      ],
+      walls: const [WallLine(0, 0, 2, 0), WallLine(2, 0, 2, 3)],
+      planeIds: const ['7'],
+    );
+    final json = s.toJson();
+    expect(nested(json), isFalse);
+    final back = ArSavedSession.fromJson('x', json);
+    expect(back.walls.map((w) => w.toList()).toList(), [
+      [0.0, 0.0, 2.0, 0.0],
+      [2.0, 0.0, 2.0, 3.0]
+    ]);
+    expect(back.items.single.node['data']['holes'], [
+      [0.1, 0.2],
+      [0.3, 0.4]
+    ]);
+    expect(back.items.single.planeId, '7');
+  });
 }

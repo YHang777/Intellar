@@ -32,8 +32,9 @@ void main() {
       expect(floorTile(x: 1.5).overlaps(floorTile(x: -1.5)), isFalse);
     });
 
-    test('a few cm of placement jitter is tolerated (no visible stack)', () {
-      expect(floorTile(x: 1.49).overlaps(floorTile(x: -1.5)), isFalse);
+    test('only sub-centimetre jitter is tolerated', () {
+      expect(floorTile(x: 1.497).overlaps(floorTile(x: -1.5)), isFalse);
+      expect(floorTile(x: 1.49).overlaps(floorTile(x: -1.5)), isTrue);
     });
 
     test('a real overlap zone is refused', () {
@@ -81,8 +82,18 @@ void main() {
       expect(wallPanel(yaw: 0).overlaps(wallPanel(yaw: math.pi)), isFalse);
     });
 
-    test('panels on perpendicular walls never stack', () {
-      expect(wallPanel(yaw: 0).overlaps(wallPanel(yaw: math.pi / 2)), isFalse);
+    test('panels on perpendicular walls meet at the corner but never cross', () {
+      expect(wallPanel(yaw: 0).overlaps(wallPanel(yaw: math.pi / 2)), isTrue);
+      expect(
+        wallPanel(x: 1.2, z: 0.025)
+            .overlaps(wallPanel(x: 0.025, z: 1.25, yaw: math.pi / 2)),
+        isFalse,
+      );
+      expect(
+        wallPanel(x: 1.2, z: 0.025)
+            .overlaps(wallPanel(x: 0.025, z: 1.25, yaw: math.pi / 2, y: 5)),
+        isFalse,
+      );
     });
 
     test('panels on parallel walls at different depths never stack', () {
@@ -130,6 +141,40 @@ void main() {
       final fp = floorTile(x: 1, z: 2).withYaw(1.2);
       expect(fp.yaw, closeTo(1.2, 1e-9));
       expect(fp.center.x, closeTo(1, 1e-9));
+    });
+  });
+
+  group('FinishFootprint.snapBeside', () {
+    test('a wall tap half on a panel slides flush beside it', () {
+      final first = wallPanel(w: 0.5, h: 0.5, y: 0.25);
+      final tap = wallPanel(x: 0.35, w: 0.5, h: 0.5, y: 0.5);
+      final snapped = FinishFootprint.snapBeside(tap, [first])!;
+      expect(snapped.center.x, closeTo(0.5, 1e-9));
+      expect(snapped.center.y, closeTo(0.25, 1e-9));
+      expect(snapped.overlaps(first), isFalse);
+    });
+
+    test('a floor tap on a tile snaps to the nearest free side', () {
+      final a = floorTile(size: 0.6);
+      final b = floorTile(x: 0.6, size: 0.6);
+      final tap = floorTile(x: 0.5, z: 0.2, size: 0.6);
+      final snapped = FinishFootprint.snapBeside(tap, [a, b])!;
+      expect(snapped.overlaps(a) || snapped.overlaps(b), isFalse);
+      expect(snapped.center.z, closeTo(0.6, 1e-9));
+    });
+
+    test('a tap far from any free side is refused', () {
+      final first = floorTile(size: 0.6);
+      final tap = floorTile(size: 0.6);
+      expect(FinishFootprint.snapBeside(tap, [first], maxShiftM: 0.3), isNull);
+    });
+
+    test('toTransform round-trips through fromTransform', () {
+      final w = wallPanel(x: 1, y: 0.9, z: -2, yaw: -2.18, w: 0.5, h: 0.6);
+      final back = FinishFootprint.fromTransform(FinishKind.wall, w.toTransform(),
+          widthM: 0.5, heightM: 0.6);
+      expect((back.center - w.center).length, closeTo(0, 1e-9));
+      expect(back.yaw, closeTo(-2.18, 1e-9));
     });
   });
 }

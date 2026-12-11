@@ -16,6 +16,7 @@ import 'package:ar_flutter_plugin_2/models/ar_hittest_result.dart';
 import 'package:ar_flutter_plugin_2/models/ar_node.dart';
 import 'package:ar_flutter_plugin_2/models/ar_plane_info.dart';
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -37,6 +38,7 @@ import '../../../../../shared/widgets/float_button.dart';
 import '../../../../../services/model_generation/model_glb_resolver.dart';
 import '../../data/ar_product_entry.dart';
 import '../../data/ar_saved_session.dart';
+import '../../data/ar_session_share.dart';
 import '../../data/room_shape_match.dart';
 import '../../../../auth/presentation/providers/auth_providers.dart';
 import '../../../marketplace/presentation/providers/marketplace_providers.dart';
@@ -171,7 +173,11 @@ class ArViewerScreen extends StatefulWidget {
     this.product,
     this.design,
     this.title = 'AR Preview',
+    this.sharedSession,
   });
+
+  // Opened from a share link: restore this layout as soon as AR is up.
+  final ArSavedSession? sharedSession;
 
   final List<ArFurnitureItem>? items;
 
@@ -221,6 +227,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   bool _busy = false;
   ArSavedSession? _sessionToRestore;
   Timer? _restoreShapeTimer;
+  ArSavedSession? _openedSession;
 
   bool _checking = true;
   bool _arCoreAvailable = false;
@@ -655,6 +662,12 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     _anchors = anchors;
     _sessionStartedAt = DateTime.now();
     BootTrace.log('ar-screen: ar view created');
+    final shared = widget.sharedSession;
+    if (shared != null) {
+      Future<void>.delayed(const Duration(milliseconds: 800), () {
+        if (mounted && _sessionToRestore == null) _beginRestore(shared);
+      });
+    }
     ArSessionRecorder.start().then((r) {
       if (!mounted) {
         r?.close();
@@ -737,8 +750,11 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       if (!mounted) return;
       if (reason == null || reason == 'NONE') {
         final lostAt = _trackingIssueAt;
+        // Short drops (a dialog, a quick turn) relocalize into the same
+        // world frame — wiping the scan then forced a full rescan. Only a
+        // long loss can leave the remembered planes in a shifted frame.
         if (lostAt != null &&
-            DateTime.now().difference(lostAt) >= const Duration(seconds: 1)) {
+            DateTime.now().difference(lostAt) >= const Duration(seconds: 10)) {
           _forgetSceneAfterTrackingLoss(_trackingIssue);
         }
         _trackingIssue = null;
@@ -747,6 +763,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         _trackingIssue = reason;
         _trackingIssueAt = DateTime.now();
       }
+      setState(() {});
       _maybeUpdateScanCoach();
     };
     _session!.onError = (error) {
@@ -1607,6 +1624,13 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
   }
 
   String get _reticleLabel {
+    if (_trackingIssue != null) {
+      return switch (_trackingIssue) {
+        'INSUFFICIENT_LIGHT' => 'Tracking lost — add more light',
+        'EXCESSIVE_MOTION' => 'Tracking lost — move more slowly',
+        _ => 'Tracking lost — aim at a textured area',
+      };
+    }
     switch (_reticle.status) {
       case ReticleStatus.locked:
         if (_roomMode && _pendingFinish == null) return 'Choose a finish';
@@ -1629,6 +1653,12 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
 
   Future<void> _onPlaneOrPointTap(List<ARHitTestResult> hits) async {
     if (_busy) return;
+    if (_trackingIssue != null) {
+      _showMessage('Tracking is lost — move the phone slowly over a '
+          'textured area, then tap again.',
+          color: AppColors.warning);
+      return;
+    }
     final restoring = _sessionToRestore;
     if (restoring != null) {
       final planes = hits.where((hit) => hit.type == ARHitTestResultType.plane);
@@ -1926,7 +1956,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         (requiredPlacement != PlacementType.floor ||
             fit.normal.y.abs() > 0.85);
 
-    final transform = useRefined
+    var transform = useRefined
         ? ArPlacementPolicy.refinedAnchorTransform(
             fit,
             isFloor: requiredPlacement != PlacementType.wall,
@@ -2012,15 +2042,28 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     final makeFootprint = footprintOf;
     if (makeFootprint != null) {
       final fp = makeFootprint(transform);
-      for (final p in _placed) {
-        final existing = p.footprint;
-        if (existing != null && fp.overlaps(existing)) {
+      BootTrace.log('ar-screen: tile gate ${fp.kind.name} '
+          '${fp.widthM.toStringAsFixed(2)}x${fp.heightM.toStringAsFixed(2)} '
+          'c=${_v3(fp.center)} yaw=${fp.yaw.toStringAsFixed(2)} vs '
+          '${[for (final p in _placed) if (p.footprint case final e?) '${e.kind.name}@${_v3(e.center)}/${e.yaw.toStringAsFixed(2)}'].join(' ')}');
+      final others = [
+        for (final p in _placed)
+          if (p.footprint case final e?) e
+      ];
+      var placedFp = fp;
+      if (others.any(fp.overlaps)) {
+        final snapped = FinishFootprint.snapBeside(fp, others);
+        BootTrace.log('ar-screen: tile overlap → snap '
+            '${snapped == null ? 'none' : _v3(snapped.center)}');
+        if (snapped == null) {
           _showMessage('That spot is already covered — tap next to it.',
               color: AppColors.primaryLight);
           return null;
         }
+        placedFp = snapped;
+        transform = snapped.toTransform();
       }
-      footprint = fp;
+      footprint = placedFp;
     }
 
     // Transform is final here — bake the object cut-outs into a fresh GLB
@@ -2046,7 +2089,11 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     final nodeOk = await _objects?.addNode(node, planeAnchor: anchor) ?? false;
     if (nodeOk != true) {
       await _anchors?.removeAnchor(anchor);
-      _showMessage(failureMessage);
+      _showMessage(
+          _objects?.lastAddError == 'TILE_OVERLAP'
+              ? 'That spot is already covered — tap next to it.'
+              : failureMessage,
+          color: AppColors.primaryLight);
       return null;
     }
     return _PlacedItem(label, node, anchor, footprint: footprint, source: source);
@@ -2384,6 +2431,9 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     }
     return math.max(_panelWidth,_panelHeight);
   }
+
+  static String _v3(Vector3 v) => '(${v.x.toStringAsFixed(2)},'
+      '${v.y.toStringAsFixed(2)},${v.z.toStringAsFixed(2)})';
 
   static String _hexColor(int argb) => argb.toRadixString(16).padLeft(8, '0');
 
@@ -2946,6 +2996,9 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
             // furniture cut-outs recomputed on every camera move made
             // placing feel very laggy. The More menu can show it again.
             if (!_overlayVisible) return const SizedBox.shrink();
+            // Tracking paused: the camera pose is frozen, so painted planes
+            // would sit still on screen while the room moves behind them.
+            if (_trackingIssue != null) return const SizedBox.shrink();
             return Positioned.fill(
               // Inner listenable: matrix-only updates reproject the same
               // quads (cheap paint) instead of waiting for the next plane
@@ -3798,6 +3851,10 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
               if (_placed.isNotEmpty)
                 item('saveLayout', Icons.save_outlined, 'Save AR session',
                     'Save to your account so it comes back in the same spot'),
+              if (_openedSession?.id.isNotEmpty == true)
+                item('shareLayout', Icons.share_outlined,
+                    'Share "${_openedSession!.name}"',
+                    'Send a link with the layout, finishes and sizes'),
               if (_sessionToRestore != null)
                 item('cancelLoad', Icons.close, 'Stop restoring',
                     'Go back to placing items one by one'),
@@ -3832,6 +3889,9 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     switch (action) {
       case 'saveLayout':
         await _saveSession();
+      case 'shareLayout':
+        final opened = _openedSession;
+        if (opened != null) await _shareSession(opened);
       case 'loadLayout':
         await _openSessions();
       case 'cancelLoad':
@@ -3957,7 +4017,36 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       _showMessage('Sign in to save AR sessions to your account.');
       return;
     }
-    final name = await _askSessionName();
+    final opened = _openedSession;
+    String? overwriteId;
+    String? name;
+    if (opened != null) {
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('Save layout'),
+          content: Text('You opened "${opened.name}". Update it, or keep it '
+              'and save this as a new layout?'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('Cancel')),
+            TextButton(
+                onPressed: () => Navigator.pop(dialog, 'new'),
+                child: const Text('Save as new')),
+            FilledButton(
+                onPressed: () => Navigator.pop(dialog, 'update'),
+                child: Text('Update "${opened.name}"')),
+          ],
+        ),
+      );
+      if (choice == null || !mounted) return;
+      if (choice == 'update') {
+        overwriteId = opened.id;
+        name = opened.name;
+      }
+    }
+    name ??= await _askSessionName();
     if (name == null || !mounted) return;
     _busy = true;
     try {
@@ -3967,6 +4056,8 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         throw StateError('tracking');
       }
       final origin = _yawOnly(firstPose);
+      BootTrace.log('ar-screen: save origin=${_v3(origin.getTranslation())} '
+          'cam=${_lastCameraPos == null ? 'n/a' : _v3(_lastCameraPos!)}');
       final toLocal = Matrix4.inverted(origin);
       final items = <ArSavedItem>[];
       final planeIds = <String>{};
@@ -4021,7 +4112,9 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         preview: thumb,
         cameraYawOffset: math.atan2(z.x, z.z) - cameraYaw,
       );
-      await ArSessionStore(uid).save(session);
+      final savedId =
+          await ArSessionStore(uid).save(session, overwriteId: overwriteId);
+      _openedSession = session.withId(savedId);
       if (!mounted) return;
       _showMessage(
           cloudId != null
@@ -4097,15 +4190,25 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
                         style: GoogleFonts.poppins(fontSize: 12)),
                     isThreeLine: true,
                     onTap: () => Navigator.pop(sheet, s),
-                    trailing: IconButton(
-                      tooltip: 'Delete',
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () async {
-                        try {
-                          await store.delete(s.id);
-                          refresh(() => sessions.remove(s));
-                        } catch (_) {}
-                      },
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Share',
+                          icon: const Icon(Icons.share_outlined),
+                          onPressed: () => _shareSession(s),
+                        ),
+                        IconButton(
+                          tooltip: 'Delete',
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: () async {
+                            try {
+                              await store.delete(s.id);
+                              refresh(() => sessions.remove(s));
+                            } catch (_) {}
+                          },
+                        ),
+                      ],
                     ),
                   ),
               ],
@@ -4117,11 +4220,45 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     if (picked != null && mounted) _beginRestore(picked);
   }
 
+  bool _sharing = false;
+
+  Future<void> _shareSession(ArSavedSession s) async {
+    if (_sharing) return;
+    _sharing = true;
+    _showMessage('Creating a share link…', color: AppColors.primaryLight);
+    try {
+      List<Product> products = const [];
+      if (s.items.any((i) => i.source['k'] == 'product')) {
+        try {
+          products = await _container.read(marketplaceProductsProvider.future);
+        } catch (_) {}
+      }
+      final url = await ArSessionShareClient().createLink(s,
+          productOf: (id) => products.where((p) => p.id == id).firstOrNull);
+      await SharePlus.instance.share(ShareParams(
+        text: 'See my AR room layout "${s.name}" — every piece, colour and '
+            'size, and open it in AR: $url',
+        subject: s.name,
+      ));
+    } catch (e) {
+      if (mounted) {
+        _showMessage(
+            userMessage(e,
+                fallback: 'Could not create a share link. Please try again.'),
+            color: AppColors.warning);
+      }
+    } finally {
+      _sharing = false;
+    }
+  }
+
   void _beginRestore(ArSavedSession s) {
     _stopRestoring();
     setState(() => _sessionToRestore = s);
     _showMessage(
-        s.cloudAnchorLive
+        s.id.isEmpty
+            ? 'Scan the floor, then tap where you want "${s.name}" to appear.'
+            : s.cloudAnchorLive
             ? 'Point the camera at where you saved "${s.name}" and move slowly…'
             : 'Scan the walls, or tap the floor where the first item was.',
         color: AppColors.primaryLight,
@@ -4132,7 +4269,11 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
           .timeout(const Duration(seconds: 90))
           .then((pose) {
         if (!mounted || !identical(_sessionToRestore, s)) return;
-        _restoreSession(s, _yawOnly(Matrix4.fromList(pose)), 'Cloud Anchor');
+        final resolved = Matrix4.fromList(pose);
+        if (resolved.getTranslation().length2 < 1e-8) {
+          throw StateError('resolved pose is the session origin');
+        }
+        _restoreSession(s, _yawOnly(resolved), 'Cloud Anchor');
       }).catchError((Object e) {
         BootTrace.log('ar-screen: cloud anchor resolve failed: $e');
         if (mounted && identical(_sessionToRestore, s)) {
@@ -4259,6 +4400,9 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
             data: data,
           );
           final anchor = ARPlaneAnchor(transformation: transform);
+          BootTrace.log('ar-screen: restore ${row.label} via $via '
+              'at=${_v3(transform.getTranslation())} '
+              'origin=${_v3(origin.getTranslation())} cam=${_lastCameraPos == null ? 'n/a' : _v3(_lastCameraPos!)}');
           if (await _anchors?.addAnchor(anchor) != true) {
             missing++;
             continue;
@@ -4292,6 +4436,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       setState(() {
         _placed.addAll(added);
         _sessionWasLive = true;
+        if (added.isNotEmpty && s.id.isNotEmpty) _openedSession = s;
       });
       _showMessage(
           added.isEmpty

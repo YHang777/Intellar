@@ -62,11 +62,11 @@ class FinishFootprint {
   FinishFootprint withCenter(Vector3 newCenter) =>
       FinishFootprint._(kind, newCenter, yaw, widthM, heightM);
 
-  bool overlaps(FinishFootprint other, {double toleranceM = 0.03}) {
+  bool overlaps(FinishFootprint other, {double toleranceM = 0.005}) {
     if (other.kind != kind) {
       final wall = kind == FinishKind.wall ? this : other;
       final floor = kind == FinishKind.floor ? this : other;
-      return _wallCrossesFloor(wall, floor, toleranceM);
+      return _wallCrossesFloor(wall, floor, math.max(toleranceM, 0.03));
     }
     final delta = other.center - center;
     if (kind == FinishKind.floor) {
@@ -74,9 +74,31 @@ class FinishFootprint {
       return _obbOverlap(delta, other, toleranceM, vertical: false);
     }
     final n1 = _normal();
-    if (n1.dot(other._normal()) < 0.7) return false;
+    final facing = n1.dot(other._normal());
+    if (facing <= -0.7) return false;
+    if (facing < 0.7) return _wallsCross(this, other, toleranceM);
     if (delta.dot(n1).abs() >= 0.3) return false;
     return _obbOverlap(delta, other, toleranceM, vertical: true);
+  }
+
+  // Panels on two different walls (e.g. at a corner): thin slabs that may
+  // only meet edge to edge, never pass through each other.
+  static bool _wallsCross(
+      FinishFootprint a, FinishFootprint b, double toleranceM) {
+    if ((a.center.y - b.center.y).abs() >=
+        (a.heightM + b.heightM) / 2 - toleranceM) {
+      return false;
+    }
+    final d = Vector3(b.center.x - a.center.x, 0, b.center.z - a.center.z);
+    const halfThick = 0.025;
+    final au = a._tangent(), av = a._normal();
+    final bu = b._tangent(), bv = b._normal();
+    for (final axis in [au, av, bu, bv]) {
+      final e1 = a.widthM / 2 * au.dot(axis).abs() + halfThick * av.dot(axis).abs();
+      final e2 = b.widthM / 2 * bu.dot(axis).abs() + halfThick * bv.dot(axis).abs();
+      if (d.dot(axis).abs() >= e1 + e2 - toleranceM) return false;
+    }
+    return true;
   }
 
   static bool _wallCrossesFloor(
@@ -101,6 +123,45 @@ class FinishFootprint {
     }
     return true;
   }
+
+  // Tapping beside a tile drops the new one on top of it (it is centred on
+  // the finger). Slide it flush against the nearest free side of the tile
+  // it hits, aligned with that tile; null when no side is free nearby.
+  static FinishFootprint? snapBeside(
+      FinishFootprint want, List<FinishFootprint> placed,
+      {double maxShiftM = 0.75}) {
+    bool free(FinishFootprint c) => !placed.any((p) => c.overlaps(p));
+    FinishFootprint? best;
+    var bestDist = double.infinity;
+    for (final e in placed) {
+      if (e.kind != want.kind || !want.overlaps(e)) continue;
+      if (want.kind == FinishKind.wall && e._normal().dot(want._normal()) < 0.7) {
+        continue;
+      }
+      final u = want.kind == FinishKind.wall ? e._tangent() : e._axisX();
+      final v = want.kind == FinishKind.wall ? Vector3(0, 1, 0) : e._axisZ();
+      final du = (e.widthM + want.widthM) / 2;
+      final dv = (e.heightM + want.heightM) / 2;
+      final base = want.kind == FinishKind.floor
+          ? Vector3(e.center.x, want.center.y, e.center.z)
+          : e.center;
+      for (final offset in [u * du, u * -du, v * dv, v * -dv]) {
+        final c = FinishFootprint._(
+            want.kind, base + offset, e.yaw, want.widthM, want.heightM);
+        final d = (c.center - want.center).length;
+        if (d > maxShiftM || d >= bestDist || !free(c)) continue;
+        best = c;
+        bestDist = d;
+      }
+    }
+    return best;
+  }
+
+  // Anchor transform that reproduces this footprint (inverse of
+  // [fromTransform]): yaw-only rotation, wall origin at the panel bottom.
+  Matrix4 toTransform() => Matrix4.rotationY(yaw)
+    ..setTranslation(center -
+        Vector3(0, kind == FinishKind.wall ? heightM / 2 : 0, 0));
 
   Vector3 _normal() => Vector3(math.sin(yaw), 0, math.cos(yaw));
 

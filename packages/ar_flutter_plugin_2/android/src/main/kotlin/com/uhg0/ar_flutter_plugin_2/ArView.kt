@@ -99,6 +99,74 @@ class ArView(
     private val objectChannel: MethodChannel = MethodChannel(messenger, "arobjects_$id")
     private val anchorChannel: MethodChannel = MethodChannel(messenger, "aranchors_$id")
     private val tiles = mutableMapOf<String, TileSize>()
+    // x, y, z, yaw of every tile as WE placed/dragged/turned it. SceneView's
+    // worldTransform reads back the origin after a drag re-anchors the
+    // parent, so the overlap gates never trust it for tiles.
+    private val tilePoses = mutableMapOf<String, DoubleArray>()
+
+    private val tileGrab = mutableMapOf<String, DoubleArray>()
+
+    // Finger ray (from the current ARCore camera) against the infinite
+    // plane the tile lies on: vertical through the panel for walls,
+    // horizontal at the tile height for floors.
+    private fun tilePlaneHit(name: String, x: Float, y: Float): DoubleArray? {
+        val p = tilePoses[name] ?: return null
+        val wall = tiles[name]?.wall ?: return null
+        val n = if (wall) doubleArrayOf(sin(p[3]), 0.0, cos(p[3])) else doubleArrayOf(0.0, 1.0, 0.0)
+        return planeRayHit(x, y, p, n)
+    }
+
+    // Anchor pose x node local. SceneView's worldTransform reads identity
+    // for nodes under an AnchorNode in this build (device trace 2026-12-11).
+    private fun anchoredWorld(node: ModelNode): FloatArray? {
+        val pose = (node.parent as? AnchorNode)?.anchor?.pose ?: return null
+        val a = FloatArray(16)
+        pose.toMatrix(a, 0)
+        val out = FloatArray(16)
+        android.opengl.Matrix.multiplyMM(out, 0, a, 0, node.transform.toFloatArray(), 0)
+        return out
+    }
+
+    private fun planeRayHit(x: Float, y: Float, p: DoubleArray, n: DoubleArray): DoubleArray? {
+        val cam = freshFrame()?.camera ?: return null
+        if (cam.trackingState != TrackingState.TRACKING) return null
+        val proj = FloatArray(16)
+        val view = FloatArray(16)
+        cam.getProjectionMatrix(proj, 0, 0.05f, 100f)
+        cam.getViewMatrix(view, 0)
+        val vp = FloatArray(16)
+        android.opengl.Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+        val inv = FloatArray(16)
+        if (!android.opengl.Matrix.invertM(inv, 0, vp, 0)) return null
+        val w = sceneView.width.toFloat()
+        val h = sceneView.height.toFloat()
+        if (w <= 0f || h <= 0f) return null
+        val ndcX = 2f * x / w - 1f
+        val ndcY = 1f - 2f * y / h
+        fun unproject(z: Float): DoubleArray {
+            val o = FloatArray(4)
+            android.opengl.Matrix.multiplyMV(o, 0, inv, 0, floatArrayOf(ndcX, ndcY, z, 1f), 0)
+            return doubleArrayOf((o[0] / o[3]).toDouble(), (o[1] / o[3]).toDouble(), (o[2] / o[3]).toDouble())
+        }
+        val a = unproject(-1f)
+        val b = unproject(1f)
+        val d = doubleArrayOf(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        val denom = d[0] * n[0] + d[1] * n[1] + d[2] * n[2]
+        if (abs(denom) < 1e-6) return null
+        val t = ((p[0] - a[0]) * n[0] + (p[1] - a[1]) * n[1] + (p[2] - a[2]) * n[2]) / denom
+        if (t <= 0) return null
+        val hit = doubleArrayOf(a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t)
+        // Grazing rays shoot the hit metres away — ignore anything absurd.
+        val dx = hit[0] - p[0]; val dy = hit[1] - p[1]; val dz = hit[2] - p[2]
+        return if (dx * dx + dy * dy + dz * dz > 25.0) null else hit
+    }
+
+    private fun tileMatrix(p: DoubleArray): List<Float> {
+        val c = cos(p[3]).toFloat()
+        val s = sin(p[3]).toFloat()
+        return listOf(c, 0f, -s, 0f, 0f, 1f, 0f, 0f, s, 0f, c, 0f,
+            p[0].toFloat(), p[1].toFloat(), p[2].toFloat(), 1f)
+    }
     private val supportPlanes = mutableMapOf<String, Int>()
 
     private fun tileFits(name: String?, x: Double, y: Double, z: Double, yaw: Double): Boolean {
@@ -106,9 +174,8 @@ class ArView(
         val candidate = TileFootprint(tile, x, y, z, yaw)
         for ((otherName, size) in tiles) {
             if (otherName == name) continue
-            val m = nodesMap[otherName]?.worldTransform?.toFloatArray() ?: continue
-            val other = TileFootprint(size, m[12].toDouble(), m[13].toDouble(), m[14].toDouble(),
-                atan2(m[8].toDouble(), m[10].toDouble()))
+            val p = tilePoses[otherName] ?: continue
+            val other = TileFootprint(size, p[0], p[1], p[2], p[3])
             if (candidate.overlaps(other)) return false
         }
         return true
@@ -116,12 +183,14 @@ class ArView(
 
     private fun canTurnTile(node: ModelNode, delta: Double): Boolean {
         if (!tiles.containsKey(node.name)) return true
-        val m = node.worldTransform.toFloatArray()
-        return tileFits(node.name, m[12].toDouble(), m[13].toDouble(), m[14].toDouble(),
-            atan2(m[8].toDouble(), m[10].toDouble()) + delta)
+        val p = tilePoses[node.name] ?: return true
+        return tileFits(node.name, p[0], p[1], p[2], p[3] + delta)
     }
 
     private val nodesMap = mutableMapOf<String, ModelNode>()
+    // scaleToUnits folds the model's own extent into node.scale; a Dart
+    // transform carries meters, so it must be multiplied back by this.
+    private val unitScale = mutableMapOf<String, Float>()
     private var planeCount = 0
     private var selectedNode: Node? = null
     private val detectedPlanes = mutableSetOf<Plane>()
@@ -392,7 +461,22 @@ class ArView(
                 "supportPlane" -> result.success(supportPlanes[call.argument<String>("name")])
                 "worldPose" -> {
                     val name = call.argument<String>("name")
-                    result.success(nodesMap[name]?.worldTransform?.toFloatArray()?.toList())
+                    val node = nodesMap[name]
+                    // Anchor pose x node local: SceneView's worldTransform can
+                    // read back the origin after a drag re-anchors the parent
+                    // (wrong save origins → restored items out of view).
+                    val anchorPose = (node?.parent as? AnchorNode)?.anchor?.pose
+                    if (node != null && anchorPose != null) {
+                        val a = FloatArray(16)
+                        anchorPose.toMatrix(a, 0)
+                        val out = FloatArray(16)
+                        android.opengl.Matrix.multiplyMM(out, 0, a, 0, node.transform.toFloatArray(), 0)
+                        val sv = node.worldTransform.toFloatArray()
+                        NativeTrace.log(viewContext, "arview: worldPose $name anchor=(${out[12]},${out[13]},${out[14]}) sv=(${sv[12]},${sv[13]},${sv[14]})")
+                        result.success(out.toList())
+                    } else {
+                        result.success(node?.worldTransform?.toFloatArray()?.toList())
+                    }
                 }
                 "rotateNode" -> {
                     handleRotateNode(call, result)
@@ -435,7 +519,18 @@ class ArView(
                         Config.DepthMode.DISABLED
                     }
                     instantPlacementMode = Config.InstantPlacementMode.DISABLED
-                    lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
+                    // Set here, not via a later session.configure(): SceneView
+                    // rebuilds the config through this lambda on every
+                    // configure, which silently reset cloud anchors to
+                    // DISABLED (AR_ERROR_CLOUD_ANCHORS_NOT_CONFIGURED on
+                    // every save). Auth is keyless (play-services-auth).
+                    cloudAnchorMode = Config.CloudAnchorMode.ENABLED
+                    // ENVIRONMENTAL_HDR swapped the scene light for ARCore's
+                    // estimate, which collapses to near-black in dim or
+                    // low-texture rooms (wall paint rendered black on device
+                    // 2026-12-11). The bundled HDR environment lights finishes
+                    // in their true colours instead.
+                    lightEstimationMode = Config.LightEstimationMode.DISABLED
                     focusMode = Config.FocusMode.AUTO
                     planeFindingMode = desiredPlaneFindingMode
                 }
@@ -557,6 +652,21 @@ class ArView(
                     ): Boolean {
                         if (!handlePans) return false
                         parent?.onMoveBegin(detector, e)
+                        val anchorAt = (parent as? AnchorNode)?.worldPosition
+                        if (name != null && !tilePoses.containsKey(name) && horizontalOnly && anchorAt != null) {
+                            val p = doubleArrayOf(anchorAt.x.toDouble(), anchorAt.y.toDouble(), anchorAt.z.toDouble())
+                            val hit = planeRayHit(e.x, e.y, p, doubleArrayOf(0.0, 1.0, 0.0))
+                            tileGrab[name!!] = if (hit == null) doubleArrayOf(0.0, 0.0, 0.0)
+                                else doubleArrayOf(p[0] - hit[0], 0.0, p[2] - hit[2])
+                        }
+                        name?.let { n ->
+                            tilePoses[n]?.let { p ->
+                                val hit = tilePlaneHit(n, e.x, e.y)
+                                tileGrab[n] = if (hit == null) doubleArrayOf(0.0, 0.0, 0.0)
+                                    else doubleArrayOf(p[0] - hit[0], p[1] - hit[1], p[2] - hit[2])
+                                NativeTrace.log(viewContext, "arview: tile drag begin $n grabHit=${hit != null}")
+                            }
+                        }
                         objectChannel.invokeMethod("onPanStart", name)
                         return true
                     }
@@ -567,6 +677,28 @@ class ArView(
                     ): Boolean {
                         if (!handlePans) return false
                         val anchorNode = parent as? AnchorNode
+                        val tileName = name?.takeIf { tilePoses.containsKey(it) }
+                        if (anchorNode != null && tileName != null) {
+                            // Tiles slide along their own surface: the
+                            // detected ARCore plane is often far smaller
+                            // than the painted wall/floor they sit on, so a
+                            // plane hit-test left most drags doing nothing.
+                            val ev = detector.currentMotionEvent ?: e
+                            val hit = tilePlaneHit(tileName, ev.x, ev.y)
+                            val pose = tilePoses[tileName]
+                            if (hit != null && pose != null) {
+                                val g = tileGrab[tileName] ?: doubleArrayOf(0.0, 0.0, 0.0)
+                                val nx = hit[0] + g[0]
+                                val ny = if (tiles[tileName]?.wall == true) hit[1] + g[1] else pose[1]
+                                val nz = hit[2] + g[2]
+                                if (tileFits(tileName, nx, ny, nz, pose[3])) {
+                                    tilePoses[tileName] = doubleArrayOf(nx, ny, nz, pose[3])
+                                    anchorNode.worldPosition = Position(nx.toFloat(), ny.toFloat(), nz.toFloat())
+                                }
+                            }
+                            objectChannel.invokeMethod("onPanChange", name)
+                            return true
+                        }
                         if (anchorNode != null) {
                             try {
                                 // SceneView 2.2.1's GestureDetector forwards
@@ -576,7 +708,8 @@ class ArView(
                                 // hit-testing with it never moves anything.
                                 // The live finger position is on the detector.
                                 val moveEvent = detector.currentMotionEvent ?: e
-                                freshFrame()?.hitTest(moveEvent.x, moveEvent.y)
+                                val worldNow = anchoredWorld(this) ?: worldTransform.toFloatArray()
+                                val planeHit = freshFrame()?.hitTest(moveEvent.x, moveEvent.y)
                                     ?.firstOrNull { hit ->
                                         val trackable = hit.trackable
                                         if (trackable !is Plane ||
@@ -613,7 +746,7 @@ class ArView(
                                         if (horizontalOnly && fpW != null && fpD != null &&
                                             fpCx != null && fpCz != null && fpW > 0 && fpD > 0
                                         ) {
-                                            val wt = worldTransform.toFloatArray()
+                                            val wt = worldNow
                                             allowed = footprintWithinPlane(
                                                 t[0], t[1], t[2],
                                                 atan2(wt[8], wt[10]),
@@ -622,13 +755,29 @@ class ArView(
                                                 hit.trackable as? Plane,
                                             )
                                         }
-                                        val pose = worldTransform.toFloatArray()
-                                        if (allowed && tileFits(name, t[0].toDouble(), t[1].toDouble(), t[2].toDouble(), atan2(pose[8].toDouble(),pose[10].toDouble()))) {
+                                        val pose = worldNow
+                                        val yaw = tilePoses[name]?.get(3) ?: atan2(pose[8].toDouble(), pose[10].toDouble())
+                                        if (allowed && tileFits(name, t[0].toDouble(), t[1].toDouble(), t[2].toDouble(), yaw)) {
                                             name?.let { supportPlanes[it] = planeIdFor(hit.trackable as Plane) }
+                                            name?.let { n -> tilePoses[n]?.let { tilePoses[n] = doubleArrayOf(t[0].toDouble(), t[1].toDouble(), t[2].toDouble(), it[3]) } }
                                             anchorNode.worldPosition =
                                                 Position(t[0], t[1], t[2])
                                         }
+                                        true
                                     }
+                                // No detected floor under the finger (the
+                                // scanned patch is often small, e.g. after
+                                // restoring a saved layout): slide along the
+                                // floor at the item's own height instead.
+                                if (planeHit == null && horizontalOnly && name != null) {
+                                    val at = anchorNode.worldPosition
+                                    val p = doubleArrayOf(at.x.toDouble(), at.y.toDouble(), at.z.toDouble())
+                                    planeRayHit(moveEvent.x, moveEvent.y, p, doubleArrayOf(0.0, 1.0, 0.0))?.let { h ->
+                                        val g = tileGrab[name!!] ?: doubleArrayOf(0.0, 0.0, 0.0)
+                                        anchorNode.worldPosition = Position(
+                                            (h[0] + g[0]).toFloat(), at.y, (h[2] + g[2]).toFloat())
+                                    }
+                                }
                             } catch (ex: Exception) {
                                 // Frame went stale mid-drag — keep the last
                                 // glued position instead of jumping.
@@ -664,7 +813,8 @@ class ArView(
                             // anchor, which the local matrix never sees.
                             val transformMap = mapOf(
                                 "name" to name,
-                                "transform" to worldTransform.toFloatArray().toList()
+                                "transform" to (tilePoses[name]?.let { tileMatrix(it) }
+                                    ?: (anchoredWorld(this) ?: worldTransform.toFloatArray()).toList())
                             )
                             objectChannel.invokeMethod("onPanEnd", transformMap)
                         }
@@ -716,6 +866,7 @@ class ArView(
                             )
                             worldQuaternion = deltaQ * worldQuaternion
                             lastAppliedWorldQ = worldQuaternion
+                            name?.let { n -> tilePoses[n]?.let { it[3] -= deltaRad.toDouble() } }
                         }
                         objectChannel.invokeMethod("onRotationChange", name)
                         return true
@@ -745,7 +896,8 @@ class ArView(
                             // node's local rotation.
                             val transformMap = mapOf(
                                 "name" to name,
-                                "transform" to worldTransform.toFloatArray().toList()
+                                "transform" to (tilePoses[name]?.let { tileMatrix(it) }
+                                    ?: (anchoredWorld(this) ?: worldTransform.toFloatArray()).toList())
                             )
                             objectChannel.invokeMethod("onRotationEnd", transformMap)
                         }
@@ -754,6 +906,8 @@ class ArView(
                     isPositionEditable = handlePans
                     isRotationEditable = handleRotation
                     name = nodeData["name"] as? String
+                    val units = sqrt(transformation.take(3).sumOf { it * it }).toFloat()
+                    if (units > 0f) name?.let { unitScale[it] = scale.x / units }
                 }
             } ?: run {
                 null
@@ -782,15 +936,39 @@ class ArView(
             if (anchorNode != null) {
                 mainScope.launch {
                     try {
+                        val data = dict_node["data"] as? Map<*, *>
+                        val w = data?.get("finishWidth") as? Number
+                        val h = data?.get("finishHeight") as? Number
+                        val nodeName = dict_node["name"] as? String
+                        val tile = if (w != null && h != null) TileSize(data["finishKind"] == "wall", w.toDouble(), h.toDouble()) else null
+                        var tilePose: DoubleArray? = null
+                        if (tile != null && nodeName != null) {
+                            // Last line of defence: never let a new tile land on
+                            // an existing one, whatever Dart decided.
+                            val pose = anchorNode.anchor?.pose
+                            if (pose != null) {
+                                val zAxis = pose.zAxis
+                                tilePose = doubleArrayOf(pose.tx().toDouble(), pose.ty().toDouble(), pose.tz().toDouble(),
+                                    atan2(zAxis[0].toDouble(), zAxis[2].toDouble()))
+                                tiles[nodeName] = tile
+                                val fits = tileFits(nodeName, tilePose[0], tilePose[1], tilePose[2], tilePose[3])
+                                tiles.remove(nodeName)
+                                NativeTrace.log(viewContext, "arview: tile gate $nodeName wall=${tile.wall} ${tile.width}x${tile.height} at=(${pose.tx()},${pose.ty()},${pose.tz()}) fits=$fits others=${tiles.size}")
+                                if (!fits) {
+                                    result.error("TILE_OVERLAP", "That spot is already covered", null)
+                                    return@launch
+                                }
+                            }
+                        }
                         buildModelNode(dict_node)?.let { node ->
                             anchorNode.addChildNode(node)
-                            node.name?.let { nodeName ->
-                                nodesMap[nodeName] = node
-                                val data = dict_node["data"] as? Map<*, *>
-                                val w = data?.get("finishWidth") as? Number
-                                val h = data?.get("finishHeight") as? Number
-                                if (w != null && h != null) tiles[nodeName] = TileSize(data["finishKind"] == "wall", w.toDouble(), h.toDouble())
-                                (data?.get("planeId") as? Number)?.let { supportPlanes[nodeName] = it.toInt() }
+                            node.name?.let { name ->
+                                nodesMap[name] = node
+                                if (tile != null) {
+                                    tiles[name] = tile
+                                    tilePose?.let { tilePoses[name] = it }
+                                }
+                                (data?.get("planeId") as? Number)?.let { supportPlanes[name] = it.toInt() }
                             }
                             result.success(true)
                         } ?: result.success(false)
@@ -1353,6 +1531,9 @@ class ArView(
                 node.destroy()
                 // Enfin le retirer de notre Map
                 tiles.remove(nodeName)
+                unitScale.remove(nodeName)
+                tilePoses.remove(nodeName)
+                tileGrab.remove(nodeName)
                 supportPlanes.remove(nodeName)
                 nodesMap.remove(nodeName)
                 
@@ -1408,6 +1589,7 @@ class ArView(
                 deltaYawDeg
             )
             node.worldQuaternion = deltaQ * node.worldQuaternion
+            tilePoses[name]?.let { it[3] += deltaYawRad }
             result.success(true)
         } catch (e: Exception) {
             result.error("ROTATE_NODE_ERROR", e.message, null)
@@ -1448,11 +1630,13 @@ class ArView(
                                     transform[10].toFloat() * transform[10].toFloat())),
                                 z = kotlin.math.atan2(transform[1].toFloat(), transform[0].toFloat())
                             ),
-                            scale = SceneScale(
-                                x = kotlin.math.sqrt((transform[0] * transform[0] + transform[1] * transform[1] + transform[2] * transform[2]).toFloat()),
-                                y = kotlin.math.sqrt((transform[4] * transform[4] + transform[5] * transform[5] + transform[6] * transform[6]).toFloat()),
-                                z = kotlin.math.sqrt((transform[8] * transform[8] + transform[9] * transform[9] + transform[10] * transform[10]).toFloat())
-                            )
+                            scale = (unitScale[name] ?: 1f).let { k ->
+                                SceneScale(
+                                    x = k * kotlin.math.sqrt((transform[0] * transform[0] + transform[1] * transform[1] + transform[2] * transform[2]).toFloat()),
+                                    y = k * kotlin.math.sqrt((transform[4] * transform[4] + transform[5] * transform[5] + transform[6] * transform[6]).toFloat()),
+                                    z = k * kotlin.math.sqrt((transform[8] * transform[8] + transform[9] * transform[9] + transform[10] * transform[10]).toFloat())
+                                )
+                            }
                         )
                     }
                     result.success(null)
@@ -2345,11 +2529,26 @@ class ArView(
             session.resolveCloudAnchorAsync(id) { anchor, state ->
                 mainScope.launch {
                     if (state == CloudAnchorState.SUCCESS && anchor != null) {
+                        // The pose is only filled in by a later frame; read at
+                        // the callback it was identity and restored items
+                        // landed at the session origin (the phone's start).
+                        var waitedMs = 0
+                        while (anchor.trackingState != TrackingState.TRACKING && waitedMs < 5000) {
+                            kotlinx.coroutines.delay(100)
+                            waitedMs += 100
+                        }
+                        if (anchor.trackingState != TrackingState.TRACKING) {
+                            anchor.detach()
+                            result.error("RESOLVE_ERROR", "NOT_TRACKING", null)
+                            return@launch
+                        }
                         val m = FloatArray(16)
                         anchor.pose.toMatrix(m, 0)
+                        NativeTrace.log(viewContext, "arview: resolved anchor after ${waitedMs}ms at=(${m[12]},${m[13]},${m[14]})")
                         anchor.detach()
                         result.success(m.map { it.toDouble() })
                     } else {
+                        NativeTrace.log(viewContext, "arview: resolve failed $state")
                         result.error("RESOLVE_ERROR", state.name, null)
                     }
                 }
@@ -2520,6 +2719,7 @@ class ArView(
         latestFrame = null
         lastFrameAtMs = 0L
         tiles.clear()
+        tilePoses.clear()
         supportPlanes.clear()
         nodesMap.clear()
         livePlanes.clear()

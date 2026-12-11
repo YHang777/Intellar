@@ -58,6 +58,9 @@
                 <data android:scheme="https"
                       android:host="interior-design-recommendation.onrender.com"
                       android:pathPrefix="/d/"/>
+                <data android:scheme="https"
+                      android:host="interior-design-recommendation.onrender.com"
+                      android:pathPrefix="/a/"/>
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
