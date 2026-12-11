@@ -226,6 +226,17 @@ export async function verificationDossier(
 
 const safe = (s: string) => s.replace(/[^\w.-]+/g, '_').slice(0, 60) || 'seller';
 
+const MIME_EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'application/pdf': 'pdf' };
+
+// Long upload names lose their extension to the length cap; keep (or infer)
+// it so the saved file still opens.
+export function docFileName(kind: string, fileName: string, mime: string): string {
+  const m = /\.([A-Za-z0-9]{2,5})$/.exec(fileName);
+  const ext = (m?.[1] ?? MIME_EXT[mime.split(';')[0].trim().toLowerCase()] ?? '').toLowerCase();
+  const stem = safe(m ? fileName.slice(0, -m[0].length) : fileName).replace(/[._]+$/, '').slice(0, 50);
+  return `${kind}-${stem}${ext ? `.${ext}` : ''}`;
+}
+
 export async function downloadVerificationBundle(
   apps: VerificationApplication[],
   fetchFile: (uid: string, docId: string) => Promise<Blob>,
@@ -246,7 +257,7 @@ export async function downloadVerificationBundle(
     if (opts.includeFiles) {
       for (const d of app.documents) {
         const b = files.get(d.id);
-        if (b) folder.file(`${d.kind}-${safe(d.fileName)}`, b);
+        if (b) folder.file(docFileName(d.kind, d.fileName, b.type), b);
       }
     }
   }

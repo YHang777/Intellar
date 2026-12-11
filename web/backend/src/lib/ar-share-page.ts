@@ -46,9 +46,10 @@ function sizeText(i: ArShareItem): string {
     const w = cm(i.widthM), h = cm(i.heightM);
     return w && h ? `${w} × ${h} cm` : '—';
   }
-  const parts = [cm(i.widthM), cm(i.depthM), cm(i.heightM)];
-  if (parts.every((p) => p == null)) return '—';
-  return `${parts.map((p) => p ?? '?').join(' × ')} cm`;
+  const w = cm(i.widthM), d = cm(i.depthM), h = cm(i.heightM);
+  if (w && d && h) return `${w} × ${d} × ${h} cm`;
+  if (w && d) return `${w} × ${d} cm footprint`;
+  return '—';
 }
 
 const area = (i: ArShareItem) =>
@@ -190,7 +191,12 @@ ${data?.hasPreview ? `<meta property="og:image" content="/a/${esc(data.token)}/p
   .name img { width:40px; height:40px; border-radius:8px; object-fit:cover; background:var(--accent-2); }
   .tag { display:inline-grid; place-items:center; min-width:22px; height:22px; border-radius:999px; background:var(--accent);
     color:#fff; font-size:12px; font-weight:700; padding:0 6px; }
-  .sw { display:inline-block; width:18px; height:18px; border-radius:5px; border:1px solid rgba(0,0,0,.2); vertical-align:middle; margin-right:8px; }
+  .nm { font-weight:600; }
+  .sub { font-size:12px; color:var(--muted); margin-top:2px; }
+  td.sz { white-space:nowrap; }
+  td.tags { width:1%; white-space:nowrap; }
+  .colour { display:flex; align-items:center; gap:0; white-space:nowrap; }
+  .sw { flex:none; display:inline-block; width:18px; height:18px; border-radius:5px; border:1px solid rgba(0,0,0,.2); vertical-align:middle; margin-right:8px; }
   .muted { color:var(--muted); }
   .scroll { overflow-x:auto; }
   .how { margin-top:16px; font-size:14px; line-height:1.55; }
@@ -225,15 +231,17 @@ ${data?.hasPreview ? `<meta property="og:image" content="/a/${esc(data.token)}/p
       const img = i.imageUrl ? `<img src="${esc(i.imageUrl)}" alt="" loading="lazy">` : '';
       const tags = g.numbers.map((n) => `<span class="tag">${furnNumber.get(n)}</span>`).join(' ');
       const price = fin(i.price) && (i.price ?? 0) > 0 ? rm(i.price!) : '<span class="muted">—</span>';
-      const colour = i.colorName ? `${swatch(i.colorHex)}${esc(i.colorName)}` : '<span class="muted">—</span>';
-      return `<tr><td>${tags}</td><td><div class="name">${img}<div>${esc(i.label)}${i.productId ? '<div class="muted" style="font-size:12px">Marketplace item</div>' : ''}</div></div></td><td>${esc(sizeText(i))}</td><td>${colour}</td><td class="num">${g.count}</td><td class="num">${price}</td></tr>`;
+      const sub = [sizeText(i), i.productId ? 'Marketplace item' : null].filter((t) => t && t !== '—');
+      return `<tr><td class="tags">${tags}</td><td><div class="name">${img}<div><div class="nm">${esc(i.label)}</div>${sub.map((t) => `<div class="sub">${esc(t)}</div>`).join('')}</div></div></td><td class="num">${g.count}</td><td class="num">${price}</td></tr>`;
     })
     .join('');
   const finishRows = (groups: Group[]) =>
     groups
       .map((g) => {
         const i = g.first;
-        return `<tr><td>${swatch(i.colorHex)}${esc(i.colorName ?? '')}</td><td>${esc(i.finishType ?? '—')}</td><td>${esc(sizeText(i))}</td><td class="num">${g.count}</td><td class="num">${g.area.toFixed(2)} m²</td></tr>`;
+        const custom = !i.colorName || i.colorName === 'Custom';
+        const hex = i.colorHex && /^#[0-9a-fA-F]{6}$/.test(i.colorHex) ? i.colorHex.toUpperCase() : '';
+        return `<tr><td><div class="colour">${swatch(i.colorHex)}<span>${esc(custom ? (hex || 'Custom') : i.colorName)}</span></div></td><td>${esc(i.finishType ?? '—')}</td><td class="sz">${esc(sizeText(i))}</td><td class="num">${g.count}</td><td class="num">${g.area.toFixed(2)} m²</td></tr>`;
       })
       .join('');
 
@@ -264,7 +272,7 @@ ${data?.hasPreview ? `<meta property="og:image" content="/a/${esc(data.token)}/p
   </div>
 
   ${furnRows ? `<section class="card" style="margin-top:16px"><h2>Furniture</h2><div class="scroll"><table>
-    <thead><tr><th>#</th><th>Item</th><th>Size (W × D × H)</th><th>Colour</th><th class="num">Qty</th><th class="num">Price</th></tr></thead>
+    <thead><tr><th>#</th><th>Item · size (W × D × H)</th><th class="num">Qty</th><th class="num">Price</th></tr></thead>
     <tbody>${furnRows}</tbody></table></div></section>` : ''}
 
   ${floors.length ? `<section class="card" style="margin-top:16px"><h2>Floor finishes</h2><div class="scroll"><table>
@@ -272,7 +280,7 @@ ${data?.hasPreview ? `<meta property="og:image" content="/a/${esc(data.token)}/p
     <tbody>${finishRows(floors)}</tbody></table></div></section>` : ''}
 
   ${walls.length ? `<section class="card" style="margin-top:16px"><h2>Wall finishes</h2><div class="scroll"><table>
-    <thead><tr><th>Colour</th><th>Finish</th><th>Panel size (W × H)</th><th class="num">Panels</th><th class="num">Area</th></tr></thead>
+    <thead><tr><th>Colour</th><th>Finish</th><th>Size (W × H)</th><th class="num">Panels</th><th class="num">Area</th></tr></thead>
     <tbody>${finishRows(walls)}</tbody></table></div></section>` : ''}
 
   <section class="card how"><h2>See it in AR</h2>

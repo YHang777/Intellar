@@ -166,7 +166,8 @@ pw.Widget _orderBlock(PdfKit kit, Order o, (List<OrderItem>, int, int, int, int)
         ),
         kit.badge(o.paymentStatus.label, color: statusColor),
         pw.SizedBox(width: 6),
-        kit.badge(o.status.label),
+        kit.badge(o.status.label,
+            color: o.status == OrderStatus.cancelled ? PdfKit.danger : PdfKit.accent),
         pw.SizedBox(width: 10),
         pw.Text(kit.t(Formatters.myr(total)), style: kit.s(12, bold: true)),
       ]),
@@ -199,7 +200,7 @@ pw.Widget _orderBlock(PdfKit kit, Order o, (List<OrderItem>, int, int, int, int)
 ExportSpec<Order> transactionSpec({String? supplierId}) => ExportSpec<Order>(
       title: 'transactions',
       fileName: 'Transactions',
-      label: (o) => '${o.orderNumber}  |  ${o.paymentStatus.label}  |  ${Formatters.myr(o.total)}',
+      label: (o) => '${o.orderNumber}  |  ${o.status.label} · ${o.paymentStatus.label}  |  ${Formatters.myr(o.total)}',
       csv: (l) => transactionCsv(l, supplierId: supplierId),
       pdf: (l) => transactionPdf(l, supplierId: supplierId),
     );

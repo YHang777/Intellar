@@ -38,6 +38,9 @@ export function ExportDialog({ what, selectedCount, totalCount, options, onClose
   const tile = (active: boolean): React.CSSProperties => ({
     display: 'block',
     width: '100%',
+    minWidth: 0,
+    whiteSpace: 'normal',
+    overflowWrap: 'anywhere',
     textAlign: 'left',
     padding: '10px 12px',
     marginBottom: 8,

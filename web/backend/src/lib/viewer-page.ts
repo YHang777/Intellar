@@ -363,8 +363,24 @@ const photo = document.getElementById('photo');
 Promise.all(loadingModels).then(() => { photo.disabled = false; });
 const PHOTO_ANGLES = {front:[0,0.8,1],side:[1,0.8,0],corner:[1,0.9,1],above:[0,1,0.001]};
 const PHOTO_LABELS = {current:'Current angle',front:'Front',side:'Side',corner:'Corner',above:'Overhead'};
+// Preset angles render at a fixed landscape size so a portrait phone still
+// gets the whole room in every shot.
+const SHOT_W = 1600, SHOT_H = 1200;
+function useShotSize(on) {
+  if (on) {
+    renderer.setPixelRatio(1);
+    renderer.setSize(SHOT_W, SHOT_H, false);
+    camera.aspect = SHOT_W / SHOT_H;
+  } else {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    camera.aspect = window.innerWidth / window.innerHeight;
+  }
+  camera.updateProjectionMatrix();
+}
 function snapshotAt(angle) {
   if (angle !== 'current') {
+    useShotSize(true);
     controls.target.set(centre.x,0.6,centre.z);
     camera.position.fromArray(PHOTO_ANGLES[angle]).normalize().multiplyScalar(homeDistance()).add(controls.target);
     camera.lookAt(controls.target);
@@ -407,6 +423,7 @@ photo.addEventListener('click', () => {
       ? contactSheet(['front','side','corner','above'].map(a => ({label:PHOTO_LABELS[a],canvas:snapshotAt(a)})))
       : snapshotAt(angle);
   } finally {
+    if (angle !== 'current') useShotSize(false);
     camera.position.copy(oldPosition); camera.quaternion.copy(oldRotation); controls.target.copy(oldTarget);
     walls.forEach((w,i)=>{w.mesh.material.opacity=wallStyles[i][0];w.mesh.material.depthWrite=wallStyles[i][1];});
     invalidate();

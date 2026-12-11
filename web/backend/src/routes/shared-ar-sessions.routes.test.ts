@@ -110,6 +110,7 @@ test('the share page lists pieces, groups finishes and escapes text', async () =
     assert.doesNotMatch(html, /Living <room>/);
     assert.match(html, /Plant Stand/);
     assert.match(html, /40 × 40 × 90 cm/);
+    assert.doesNotMatch(html, /× \?/);
     assert.match(html, /RM 120/);
     assert.match(html, /<td class="num">2<\/td><td class="num">0\.50 m²<\/td>/);
     assert.match(html, /<svg class="plan"/);

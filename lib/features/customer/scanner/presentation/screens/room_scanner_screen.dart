@@ -992,12 +992,27 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
         pose, _viewport, rect.center.dx / 100, 0.15, rect.top / 100);
     final left = projectWorldPoint(
         pose, _viewport, rect.left / 100, 0.15, rect.center.dy / 100);
+    final wText = '${_roomW.toInt()} cm';
+    final hText = '${_roomH.toInt()} cm';
+    final wLabel = top == null
+        ? null
+        : Rect.fromLTWH(top.dx - 30, top.dy - 22, _dimLabelLength(wText), 22);
+    var hLabel = left == null
+        ? null
+        : Rect.fromLTWH(left.dx - 12, left.dy - 10, 22, _dimLabelLength(hText));
+    // Small rooms bring both edge midpoints together; slide the side label
+    // along its edge until the two no longer cover each other.
+    if (wLabel != null && hLabel != null && wLabel.inflate(4).overlaps(hLabel)) {
+      final dy = hLabel.center.dy <= wLabel.center.dy
+          ? wLabel.top - 4 - hLabel.bottom
+          : wLabel.bottom + 4 - hLabel.top;
+      hLabel = hLabel.translate(0, dy);
+    }
     return [
-      if (top != null)
-        _dimLabel('${_roomW.toInt()} cm', top: top.dy - 22, left: top.dx - 30),
-      if (left != null)
-        _dimLabel('${_roomH.toInt()} cm',
-            left: left.dx - 12, top: left.dy - 10, vertical: true),
+      if (wLabel != null)
+        _dimLabel(wText, top: wLabel.top, left: wLabel.left),
+      if (hLabel != null)
+        _dimLabel(hText, left: hLabel.left, top: hLabel.top, vertical: true),
     ];
   }
 
@@ -2710,6 +2725,8 @@ class _RoomScannerScreenState extends ConsumerState<RoomScannerScreen> {
       ],
     );
   }
+
+  static double _dimLabelLength(String text) => text.length * 7.0 + 16;
 
   Widget _dimLabel(String text,
       {double? top, double? left, bool vertical = false}) {
