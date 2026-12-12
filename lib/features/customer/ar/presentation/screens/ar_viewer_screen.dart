@@ -2819,9 +2819,8 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
             ),
             const SizedBox(height: 24),
             Text(
-              'Note: Honor/Huawei devices may not support ARCore '
-              'even after installation. Try another Android device '
-              'if AR does not work.',
+              'Note: some phones cannot run AR even after installing. '
+              'If AR still does not start, try another Android phone.',
               textAlign: TextAlign.center,
               style: GoogleFonts.poppins(
                   fontSize: 11, color: Colors.white38),
@@ -3025,7 +3024,11 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
                               style: GoogleFonts.poppins(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w600,
-                                  color: Colors.white),
+                                  color: Colors.white,
+                                  shadows: const [
+                                    Shadow(
+                                        blurRadius: 6, color: Colors.black87),
+                                  ]),
                             ),
                     ),
                   ),
@@ -3126,7 +3129,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
           Positioned(
             left: 24,
             right: 24,
-            top: 120,
+            top: 176,
             child: Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -3140,7 +3143,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
                   const Icon(Icons.warning_amber,
                       color: AppColors.warning, size: 32),
                   const SizedBox(height: 8),
-                  Text('AR is not working on this device',
+                  Text("Can't find the floor yet",
                       textAlign: TextAlign.center,
                       style: GoogleFonts.poppins(
                           fontSize: 14,
@@ -3148,10 +3151,11 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
                           color: Colors.white)),
                   const SizedBox(height: 6),
                   Text(
-                    'Some Honor/Huawei devices do not fully support '
-                    'Google ARCore. The camera may show but plane '
-                    'detection does not work.\n\n'
-                    'You can still browse and save furniture designs.',
+                    'Point at the floor in good light and move the phone '
+                    'slowly. Plain or shiny floors take longer to find.\n\n'
+                    'If it never finds the floor, this phone may not fully '
+                    'support AR. You can still design your room in the '
+                    'Room Planner.',
                     textAlign: TextAlign.center,
                     style: GoogleFonts.poppins(
                         fontSize: 11, color: Colors.white70, height: 1.4),
@@ -3165,8 +3169,8 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
                           setState(() => _arUnresponsive = false);
                           _startWatchdog();
                         },
-                        child: const Text('Try Again',
-                            style: TextStyle(color: AppColors.accent)),
+                        child: const Text('Keep trying',
+                            style: TextStyle(color: AppColors.accentLight)),
                       ),
                       const SizedBox(width: 12),
                       ElevatedButton.icon(
@@ -3291,6 +3295,11 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
         borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
       );
 
+  // One working product needs no picker: the bar already shows its name and
+  // size. Keep it for a catalogue, or to read why a model failed.
+  bool get _pickerUseful =>
+      _entries.length > 1 || (_selectedEntry?.product?.hasError ?? false);
+
   Widget _buildFurnitureBar() {
     final selected = _selectedEntry;
     return Container(
@@ -3300,8 +3309,10 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
       child: Row(
         children: [
           Expanded(child: _buildSelectionChip(selected)),
-          const SizedBox(width: 8),
-          _buildOpenPickerButton(),
+          if (_pickerUseful) ...[
+            const SizedBox(width: 8),
+            _buildOpenPickerButton(),
+          ],
         ],
       ),
     );
@@ -3318,7 +3329,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
     final product = entry.product;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: _entries.length > 1 ? _openFurniturePicker : null,
+      onTap: _pickerUseful ? _openFurniturePicker : null,
       child: Container(
         height: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -3360,7 +3371,7 @@ class _ArViewerScreenState extends State<ArViewerScreen> {
                   if (product != null)
                     Text(
                       product.hasError
-                          ? 'Tap the picker for details'
+                          ? 'Tap here to see what went wrong'
                           : product.isResolved
                               ? product.dimsLabel
                               : 'Preparing 3D…',

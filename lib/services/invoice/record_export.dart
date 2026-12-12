@@ -6,7 +6,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:share_plus/share_plus.dart';
 
+import '../../core/constants/app_colors.dart';
 import '../../core/utils/formatters.dart';
 import '../../models/order.dart';
 import '../../models/product.dart';
@@ -197,10 +199,19 @@ pw.Widget _orderBlock(PdfKit kit, Order o, (List<OrderItem>, int, int, int, int)
   );
 }
 
+// Same words the order page uses, so a cancelled paid order never reads "paid".
+String _orderState(Order o) => o.status == OrderStatus.cancelled
+    ? 'Cancelled, ${switch (o.paymentStatus) {
+        PaymentStatus.refunded => 'refunded',
+        PaymentStatus.paid => 'refund on its way',
+        _ => 'nothing charged',
+      }}'
+    : '${o.status.label}, ${o.paymentStatus.label.toLowerCase()}';
+
 ExportSpec<Order> transactionSpec({String? supplierId}) => ExportSpec<Order>(
       title: 'transactions',
       fileName: 'Transactions',
-      label: (o) => '${o.orderNumber}  |  ${o.status.label} · ${o.paymentStatus.label}  |  ${Formatters.myr(o.total)}',
+      label: (o) => '${o.orderNumber}  |  ${_orderState(o)}  |  ${Formatters.myr(o.total)}',
       csv: (l) => transactionCsv(l, supplierId: supplierId),
       pdf: (l) => transactionPdf(l, supplierId: supplierId),
     );
@@ -448,17 +459,36 @@ Future<ExportFormat?> pickExportFormat(BuildContext context, {required String wh
 
 Future<void> saveExport(BuildContext context, String baseName, ExportFormat format,
     Future<Uint8List> Function() build) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
   try {
+    if (messenger != null) {
+      showAppSnackbarOn(messenger, 'Preparing your file…',
+          color: AppColors.primaryLight, duration: const Duration(seconds: 30));
+    }
     final bytes = await build();
+    messenger?.hideCurrentSnackBar();
     final date = DateTime.now().toIso8601String().substring(0, 10);
     final name = '${baseName.replaceAll(RegExp(r"[^A-Za-z0-9_-]+"), "_")}_$date.${format.name}';
-    final saved = await FilePicker.saveFile(
-      fileName: name,
-      bytes: bytes,
-      mimeType: format == ExportFormat.csv ? 'text/csv' : 'application/pdf',
-    );
-    if (saved != null && context.mounted) showAppSnackbar(context, 'File saved.');
+    final mime = format == ExportFormat.csv ? 'text/csv' : 'application/pdf';
+    final saved = await FilePicker.saveFile(fileName: name, bytes: bytes, mimeType: mime);
+    if (saved != null && context.mounted) {
+      showAppSnackbar(
+        context,
+        'Saved $name',
+        color: AppColors.success,
+        duration: const Duration(seconds: 8),
+        actionLabel: 'Share',
+        onAction: () async {
+          try {
+            await SharePlus.instance.share(ShareParams(
+                files: [XFile.fromData(bytes, mimeType: mime, name: name)],
+                fileNameOverrides: [name]));
+          } catch (_) {}
+        },
+      );
+    }
   } catch (_) {
+    messenger?.hideCurrentSnackBar();
     if (context.mounted) showAppSnackbar(context, 'Could not export this file. Please try again.', isError: true);
   }
 }
@@ -540,12 +570,16 @@ class RecordSelectionButton<T> extends StatelessWidget {
               Expanded(
                 child: ListView.builder(
                   itemCount: records.length,
-                  itemBuilder: (_, i) => CheckboxListTile(
+                  itemBuilder: (_, i) {
+                    final parts = spec.label(records[i]).split('  |  ');
+                    return CheckboxListTile(
                     dense: true,
                     value: selected.contains(i),
-                    title: Text(spec.label(records[i])),
+                    title: Text(parts.first, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: parts.length > 1 ? Text(parts.skip(1).join('  ·  ')) : null,
                     onChanged: (on) => refresh(() => on == true ? selected.add(i) : selected.remove(i)),
-                  ),
+                  );
+                  },
                 ),
               ),
             ]),

@@ -2,10 +2,38 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:interior_design_recommendation/models/order.dart';
 import 'package:interior_design_recommendation/models/room_design.dart';
 import 'package:interior_design_recommendation/services/invoice/record_export.dart';
 
+Order _order(OrderStatus status, PaymentStatus pay) => Order(
+      id: 'o1',
+      orderNumber: 'ORD-1',
+      customerId: 'c1',
+      customerName: 'Aina',
+      customerEmail: 'aina@example.com',
+      customerPhone: '0123456789',
+      items: const [
+        OrderItem(productId: 'p', name: 'Lamp', image: '', unitPrice: 50, quantity: 1, supplierId: 's1'),
+      ],
+      status: status,
+      paymentStatus: pay,
+      paymentMethod: 'fpx',
+      subtotal: 50,
+      total: 50,
+      createdAt: DateTime(2026, 9, 1),
+    );
+
 void main() {
+  test('order picker labels say what happened to the money', () {
+    String label(OrderStatus s, PaymentStatus p) => transactionSpec().label(_order(s, p));
+    expect(label(OrderStatus.cancelled, PaymentStatus.paid), contains('Cancelled, refund on its way'));
+    expect(label(OrderStatus.cancelled, PaymentStatus.refunded), contains('Cancelled, refunded'));
+    expect(label(OrderStatus.cancelled, PaymentStatus.unpaid), contains('Cancelled, nothing charged'));
+    expect(label(OrderStatus.pending, PaymentStatus.paid), contains('Pending, paid'));
+    expect(label(OrderStatus.pending, PaymentStatus.paid), startsWith('ORD-1  |  '));
+  });
+
   testWidgets('select records, then choose the format on the next step', (tester) async {
     final emitted = <List<String>>[];
     final spec = ExportSpec<String>(

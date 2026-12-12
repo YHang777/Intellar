@@ -457,7 +457,7 @@ void main() {
         planes: const [],
         elapsed: const Duration(seconds: 6),
       );
-      expect(s.tip, 'Move slowly side to side — white floors need parallax');
+      expect(s.tip, 'Move slowly side to side — plain floors need movement to be found');
 
       final s2 = ScanCoach.evaluate(
         planes: const [],

@@ -227,7 +227,7 @@ class ScanCoach {
         if (!sawPlane && elapsed >= stillHintAfter) {
           return _rotate(elapsed, const [
             'Check the lighting and hold still',
-            'Move slowly side to side — white floors need parallax',
+            'Move slowly side to side — plain floors need movement to be found',
             'Aim near a rug, edge, or seam for something to lock onto',
           ]);
         }
@@ -236,7 +236,7 @@ class ScanCoach {
         return _rotate(elapsed, const [
           'Sweep slowly side to side — about a second each way',
           'Kneel and view the floor at about 30° so shadows give it texture',
-          'Avoid glare — even a little texture helps ARCore lock on',
+          'Avoid glare — even a little texture helps the phone lock on',
         ]);
       case ScanCoachStep.expandCoverage:
         return _rotate(elapsed, const [

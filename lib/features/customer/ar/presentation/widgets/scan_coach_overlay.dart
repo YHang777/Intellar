@@ -35,9 +35,7 @@ class ScanCoachOverlay extends StatelessWidget {
               Icon(
                 state.ready ? Icons.check_circle : Icons.explore,
                 size: 18,
-                color: state.ready
-                    ? AppColors.accentLight
-                    : AppColors.primaryLight,
+                color: state.ready ? AppColors.accentLight : Colors.white70,
               ),
               const SizedBox(width: 6),
               Expanded(
